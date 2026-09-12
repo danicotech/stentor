@@ -69,87 +69,34 @@ export function platformCommands(): readonly RESTPostAPIApplicationCommandsJSONB
       ],
     },
     {
+      // 沒有子命令、沒有參數:清單本身就帶著開箱按鈕。
+      // 先前要使用者從 /box list 複製 26 字元的 id 再貼進 /box open,
+      // 那是把資料庫的識別子當成使用者介面 —— 實際上沒有人做得到。
       name: 'box',
       description: '開箱',
-      options: [
-        {
-          name: 'list',
-          description: '看有哪些箱子',
-          type: ApplicationCommandOptionType.Subcommand,
-        },
-        {
-          name: 'open',
-          description: '開一個箱子',
-          type: ApplicationCommandOptionType.Subcommand,
-          options: [
-            {
-              name: 'id',
-              description: '箱子的 id(用 /box list 查)',
-              type: ApplicationCommandOptionType.String,
-              required: true,
-            },
-          ],
-        },
-      ],
     },
     {
       name: 'giveaway',
-      description: '抽獎活動',
-      options: [
-        {
-          name: 'list',
-          description: '看進行中的抽獎',
-          type: ApplicationCommandOptionType.Subcommand,
-        },
-        {
-          name: 'join',
-          description: '報名參加',
-          type: ApplicationCommandOptionType.Subcommand,
-          options: [
-            {
-              name: 'id',
-              description: '抽獎的 id(用 /giveaway list 查)',
-              type: ApplicationCommandOptionType.String,
-              required: true,
-            },
-          ],
-        },
-      ],
+      description: '看進行中的抽獎並參加',
     },
     {
       name: 'pet',
       description: '寵物',
       options: [
         {
+          // 清單帶出戰按鈕,所以這支沒有參數。
           name: 'list',
-          description: '看你的寵物',
+          description: '看你的寵物,並切換出戰',
           type: ApplicationCommandOptionType.Subcommand,
-        },
-        {
-          name: 'deploy',
-          description: '換出戰寵物(出戰中的才會跟著你一起漲 XP)',
-          type: ApplicationCommandOptionType.Subcommand,
-          options: [
-            {
-              name: 'id',
-              description: '寵物的 id(用 /pet list 查)',
-              type: ApplicationCommandOptionType.String,
-              required: true,
-            },
-          ],
         },
         {
           name: 'rename',
-          description: '幫寵物取名字',
+          description: '幫出戰中的寵物取名字',
           type: ApplicationCommandOptionType.Subcommand,
           options: [
             {
-              name: 'id',
-              description: '寵物的 id',
-              type: ApplicationCommandOptionType.String,
-              required: true,
-            },
-            {
+              // 不問是哪一隻:要改名的幾乎一定是正在用的那隻,
+              // 為了罕見情況要求所有人先查 id 是本末倒置。
               name: 'nickname',
               description: '新名字(留空 = 還原成原本的名稱)',
               type: ApplicationCommandOptionType.String,

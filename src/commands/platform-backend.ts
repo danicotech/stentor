@@ -83,9 +83,9 @@ export class PlatformBackend implements RenderBackend {
         case 'game':
           return await this.#game(interaction);
         case 'box':
-          return await this.#box(interaction, sub);
+          return await this.#box(interaction);
         case 'giveaway':
-          return await this.#giveaway(interaction, sub);
+          return await this.#giveaway(interaction);
         case 'pet':
           return await this.#pet(interaction, sub);
         case 'privacy':
@@ -103,6 +103,15 @@ export class PlatformBackend implements RenderBackend {
     try {
       if (route.prefix === 'shop' && segments[0] === 'buy') {
         return await this.#buy(interaction, segments[1] ?? '');
+      }
+      if (route.prefix === 'box' && segments[0] === 'open') {
+        return await this.#openBox(interaction, segments[1] ?? '');
+      }
+      if (route.prefix === 'giveaway' && segments[0] === 'join') {
+        return await this.#joinGiveaway(interaction, segments[1] ?? '');
+      }
+      if (route.prefix === 'pet' && segments[0] === 'deploy') {
+        return await this.#deployPet(interaction, segments[1] ?? '');
       }
       return view({
         title: '這個按鈕已經沒有作用了',
@@ -125,7 +134,6 @@ export class PlatformBackend implements RenderBackend {
         { k: '本次獲得', v: formatAmount(res.amount), inline: true },
         { k: '連續天數', v: `${res.streak} 天`, inline: true },
       ],
-      ephemeral: true,
     });
   }
 
@@ -135,7 +143,7 @@ export class PlatformBackend implements RenderBackend {
     const headers = actingHeaders(interaction.actor.discordUserId);
     const res = await this.#clients.me.listBalances({}, { headers });
     if (res.balances.length === 0) {
-      return view({ title: '餘額', description: '目前沒有任何餘額。', ephemeral: true });
+      return view({ title: '餘額', description: '目前沒有任何餘額。' });
     }
     return view({
       title: '餘額',
@@ -144,7 +152,6 @@ export class PlatformBackend implements RenderBackend {
         v: formatAmount(b.amount),
         inline: true,
       })),
-      ephemeral: true,
     });
   }
 
@@ -154,7 +161,7 @@ export class PlatformBackend implements RenderBackend {
     const headers = actingHeaders(interaction.actor.discordUserId);
     const res = await this.#clients.shop.listItems({ includeDelisted: false }, { headers });
     if (res.items.length === 0) {
-      return view({ title: '商店', description: '目前沒有上架的商品。', ephemeral: true });
+      return view({ title: '商店', description: '目前沒有上架的商品。' });
     }
     return view({
       title: '商店',
@@ -176,7 +183,6 @@ export class PlatformBackend implements RenderBackend {
         label: item.name,
         style: ActionStyle.PRIMARY,
       })),
-      ephemeral: true,
     });
   }
 
@@ -200,7 +206,6 @@ export class PlatformBackend implements RenderBackend {
           ? [{ k: '權益', v: res.entitlementPublicId, inline: true }]
           : []),
       ],
-      ephemeral: true,
     });
   }
 
@@ -255,7 +260,6 @@ ${formatAmount(x.xp)} XP`,
     return view({
       title: `${res.profile?.displayName ?? '你'} 的檔案`,
       fields,
-      ephemeral: true,
     });
   }
 
@@ -277,8 +281,7 @@ ${formatAmount(x.xp)} XP`,
     if (res.entries.length === 0) {
       return view({
         title: '排行榜',
-        description: '還沒有人累積經驗值。打一次 `/daily` 就是第一名。',
-        ephemeral: true,
+        description: '還沒有人累積經驗值。在頻道裡聊天就會開始累積。',
       });
     }
     return view({
@@ -288,7 +291,6 @@ ${formatAmount(x.xp)} XP`,
           (e) => `${medal(e.rank)} **${e.displayName}** — Lv.${e.level}(${formatAmount(e.xp)} XP)`,
         )
         .join('\n'),
-      ephemeral: true,
     });
   }
 
@@ -313,79 +315,89 @@ ${formatAmount(x.xp)} XP`,
 
   // ── /box ──────────────────────────────────────────────────
 
-  async #box(interaction: IncomingInteraction, sub: string): Promise<RenderResult> {
+  async #box(interaction: IncomingInteraction): Promise<RenderResult> {
     const headers = actingHeaders(interaction.actor.discordUserId);
-    if (sub === 'open') {
-      const res = await this.#clients.play.openLootBox(
-        {
-          boxPublicId: interaction.options['id'] ?? '',
-          idempotencyKey: `discord-interaction:${interaction.id}`,
-        },
-        { headers },
-      );
-      return view({
-        title: `開了 ${res.boxName}`,
-        fields: [
-          { k: '抽到', v: res.rewardName, inline: true },
-          ...(res.amount > 0n ? [{ k: '金額', v: formatAmount(res.amount), inline: true }] : []),
-          { k: '餘額', v: formatAmount(res.balance), inline: true },
-        ],
-        footer: `seed ${res.seed.slice(0, 12)}…`,
-        ephemeral: true,
-      });
-    }
     const res = await this.#clients.play.listLootBoxes({}, { headers });
     return boxListView(res.boxes);
   }
 
+  // 開箱由清單上的按鈕觸發,不是子命令:box public_id 是 26 個字元,
+  // 要人複製貼上等於這個功能不存在。
+  async #openBox(interaction: IncomingInteraction, boxPublicId: string): Promise<RenderResult> {
+    if (!boxPublicId) {
+      return view({ title: '這個按鈕壞了', description: '缺少箱子識別碼。', ephemeral: true });
+    }
+    const res = await this.#clients.play.openLootBox(
+      { boxPublicId, idempotencyKey: `discord-interaction:${interaction.id}` },
+      { headers: actingHeaders(interaction.actor.discordUserId) },
+    );
+    return view({
+      title: `開了 ${res.boxName}`,
+      fields: [
+        { k: '抽到', v: res.rewardName, inline: true },
+        ...(res.amount > 0n ? [{ k: '金額', v: formatAmount(res.amount), inline: true }] : []),
+        { k: '餘額', v: formatAmount(res.balance), inline: true },
+      ],
+      footer: `seed ${res.seed.slice(0, 12)}…`,
+    });
+  }
+
   // ── /giveaway ─────────────────────────────────────────────
 
-  async #giveaway(interaction: IncomingInteraction, sub: string): Promise<RenderResult> {
+  async #giveaway(interaction: IncomingInteraction): Promise<RenderResult> {
     const headers = actingHeaders(interaction.actor.discordUserId);
-    if (sub === 'join') {
-      await this.#clients.play.enterGiveaway(
-        { giveawayPublicId: interaction.options['id'] ?? '' },
-        { headers },
-      );
-      return view({
-        title: '報名成功',
-        description: '開獎時如果中了,獎品會自動入帳。',
-        ephemeral: true,
-      });
-    }
     const res = await this.#clients.play.listGiveaways({}, { headers });
     return giveawayListView(res.giveaways);
+  }
+
+  async #joinGiveaway(
+    interaction: IncomingInteraction,
+    giveawayPublicId: string,
+  ): Promise<RenderResult> {
+    if (!giveawayPublicId) {
+      return view({ title: '這個按鈕壞了', description: '缺少抽獎識別碼。', ephemeral: true });
+    }
+    await this.#clients.play.enterGiveaway(
+      { giveawayPublicId },
+      { headers: actingHeaders(interaction.actor.discordUserId) },
+    );
+    return view({ title: '報名成功', description: '開獎時如果中了,獎品會自動入帳。' });
   }
 
   // ── /pet ──────────────────────────────────────────────────
 
   async #pet(interaction: IncomingInteraction, sub: string): Promise<RenderResult> {
     const headers = actingHeaders(interaction.actor.discordUserId);
-    switch (sub) {
-      case 'deploy':
-        await this.#clients.play.deployPet(
-          { petPublicId: interaction.options['id'] ?? '' },
-          { headers },
-        );
-        return view({
-          title: '換好出戰寵物了',
-          description: '牠從現在起會跟著你一起漲 XP。',
-          ephemeral: true,
-        });
-      case 'rename':
-        await this.#clients.play.renamePet(
-          {
-            petPublicId: interaction.options['id'] ?? '',
-            nickname: interaction.options['nickname'] ?? '',
-          },
-          { headers },
-        );
-        return view({ title: '改好名字了', ephemeral: true });
-      default: {
-        const res = await this.#clients.play.listPets({}, { headers });
-        return petListView(res.pets);
-      }
+    const res = await this.#clients.play.listPets({}, { headers });
+    if (sub !== 'rename') {
+      return petListView(res.pets);
     }
+    // 改名不問是哪一隻:要改名的幾乎一定是正在用的那隻。
+    // 為了罕見情況要求所有人先查 26 字元的 id,是本末倒置。
+    const deployed = res.pets.find((p) => p.deployed);
+    if (!deployed) {
+      return view({
+        title: '沒有出戰中的寵物',
+        description: '先用 `/pet list` 讓一隻出戰,再回來改名字。',
+        ephemeral: true,
+      });
+    }
+    await this.#clients.play.renamePet(
+      { petPublicId: deployed.publicId, nickname: interaction.options['nickname'] ?? '' },
+      { headers },
+    );
+    return view({ title: '改好名字了' });
+  }
+
+  async #deployPet(interaction: IncomingInteraction, petPublicId: string): Promise<RenderResult> {
+    if (!petPublicId) {
+      return view({ title: '這個按鈕壞了', description: '缺少寵物識別碼。', ephemeral: true });
+    }
+    await this.#clients.play.deployPet(
+      { petPublicId },
+      { headers: actingHeaders(interaction.actor.discordUserId) },
+    );
+    return view({ title: '換好出戰寵物了', description: '牠從現在起會跟著你一起漲 XP。' });
   }
 
   // ── /privacy ──────────────────────────────────────────────
