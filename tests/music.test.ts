@@ -1,0 +1,90 @@
+// 音樂模組裡不碰 Discord、不碰子程序的部分。
+// session / manager 需要真的語音連線,留給煙霧測試。
+
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import { buttonId, JUMP_SELECT_ID, parseComponentId } from '../src/music/components.ts';
+import { formatDuration } from '../src/music/embeds.ts';
+import { progressBar } from '../src/music/panel.ts';
+import { explainFailure, isUrl } from '../src/music/ytdlp.ts';
+
+describe('music/components custom_id', () => {
+  test('按鈕 id 來回一致', () => {
+    assert.deepEqual(parseComponentId(buttonId('skip')), { kind: 'button', action: 'skip' });
+    assert.deepEqual(parseComponentId(buttonId('voldown')), { kind: 'button', action: 'voldown' });
+  });
+
+  test('跳曲選單', () => {
+    assert.deepEqual(parseComponentId(JUMP_SELECT_ID), { kind: 'jump' });
+  });
+
+  test('不認得的動作回 null,不會被當成別的', () => {
+    assert.equal(parseComponentId('music:btn:nuke'), null);
+    assert.equal(parseComponentId('music:btn:'), null);
+    assert.equal(parseComponentId('shop:btn:skip'), null);
+  });
+
+  test('全部按鈕 id 都在 Discord 的 100 bytes 上限內', () => {
+    for (const action of [
+      'prev',
+      'pause',
+      'skip',
+      'stop',
+      'voldown',
+      'volup',
+      'shuffle',
+      'loop',
+      'queue',
+      'save',
+    ] as const) {
+      assert.ok(Buffer.byteLength(buttonId(action)) <= 100);
+    }
+  });
+});
+
+describe('music/embeds formatDuration', () => {
+  test('分:秒', () => {
+    assert.equal(formatDuration(319_000), '5:19');
+    assert.equal(formatDuration(5_000), '0:05');
+  });
+  test('時:分:秒,分要補零', () => {
+    assert.equal(formatDuration(3_725_000), '1:02:05');
+  });
+  test('0 或負數是直播', () => {
+    assert.equal(formatDuration(0), '直播');
+  });
+});
+
+describe('music/panel progressBar', () => {
+  test('開頭與結尾的圓點位置', () => {
+    assert.ok(progressBar(0, 100_000).startsWith('🔘▬'));
+    assert.ok(progressBar(100_000, 100_000).startsWith('▬'.repeat(13) + '🔘'));
+  });
+  test('超過總長不會爆掉', () => {
+    assert.ok(progressBar(250_000, 100_000).includes('🔘'));
+  });
+  test('直播沒有進度條', () => {
+    assert.ok(progressBar(12_000, 0).includes('直播'));
+  });
+});
+
+describe('music/ytdlp', () => {
+  test('isUrl', () => {
+    assert.equal(isUrl('https://youtu.be/x'), true);
+    assert.equal(isUrl('周杰倫 晴天'), false);
+    assert.equal(isUrl('  http://a.b '), true);
+  });
+
+  test('bot 檢查翻成人話', () => {
+    assert.match(explainFailure("ERROR: [youtube] x: Sign in to confirm you're not a bot"), /登入/);
+  });
+
+  test('沒對到任何已知訊息時取最後一行 ERROR', () => {
+    assert.equal(explainFailure('WARNING: foo\nERROR: something odd\n'), 'something odd');
+  });
+
+  test('完全沒有 ERROR 行就給通用訊息', () => {
+    assert.equal(explainFailure(''), '取得影片資訊失敗');
+  });
+});

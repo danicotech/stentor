@@ -1,4 +1,4 @@
-// 音樂指令:slash 與 `!` 前綴兩個入口,同一套處理。
+// 音樂指令:slash、`!` 前綴、面板按鈕三個入口,同一套處理。
 //
 // 為什麼不走 dispatcher 那條路:dispatcher 的互動抽象刻意不認識 discord.js
 // (為了可測),但進語音頻道需要 guild.voiceAdapterCreator、點歌人的語音狀態、
@@ -8,6 +8,8 @@
 import {
   ApplicationCommandOptionType,
   MessageFlags,
+  type APIActionRowComponent,
+  type APIComponentInMessageActionRow,
   type APIEmbed,
   type ChatInputCommandInteraction,
   type GuildMember,
@@ -17,19 +19,28 @@ import {
 } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
+import {
+  COMPONENT_PREFIX,
+  parseComponentId,
+  parseJumpValue,
+  queueComponents,
+  type ButtonAction,
+} from './components.ts';
 import { COLOR, errorEmbed, infoEmbed, loopLabel, queueEmbed, queuedEmbed } from './embeds.ts';
 import { MusicError, type MusicManager } from './manager.ts';
+import { panelPayload } from './panel.ts';
 import type { GuildSession } from './session.ts';
 import { VOLUME_MAX, VOLUME_MIN, VOLUME_STEP, type LoopMode, type Requester } from './types.ts';
 import { YtDlpError } from './ytdlp.ts';
 
 /** 前綴指令的觸發字元。 */
 export const PREFIX = '!';
-/** 面板元件 custom_id 的第一段。路由表裡沒有它:gateway 直接攔。 */
-export const COMPONENT_PREFIX = 'music:';
 
 type CommandName =
   'play' | 'skip' | 'prev' | 'pause' | 'stop' | 'queue' | 'volume' | 'shuffle' | 'loop' | 'np';
+
+/** 會動到播放狀態、因此要檢查權限的那些。 */
+type ControlName = Exclude<CommandName, 'play' | 'queue' | 'np'>;
 
 const ALIASES: Readonly<Record<string, CommandName>> = {
   p: 'play',
@@ -126,13 +137,28 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
   ];
 }
 
+type Rows = readonly APIActionRowComponent<APIComponentInMessageActionRow>[];
+
+interface ReplyOptions {
+  readonly ephemeral?: boolean;
+  readonly components?: Rows;
+}
+
 /** slash 與訊息兩種來源共用的回覆介面。 */
 interface CommandContext {
   readonly member: GuildMember;
   readonly channelId: string;
   /** 會花超過 3 秒的指令先叫這個卡位。 */
   defer(): Promise<void>;
-  reply(embed: APIEmbed, options?: { ephemeral?: boolean }): Promise<void>;
+  reply(embed: APIEmbed, options?: ReplyOptions): Promise<void>;
+}
+
+/** 一次控制操作的結果:給使用者看的一句話,以及它該不該只有自己看得到。 */
+interface Outcome {
+  readonly text: string;
+  readonly color?: number;
+  /** true = 沒有改變任何狀態(例如「沒有上一首了」),只回給按的人看。 */
+  readonly quiet?: boolean;
 }
 
 export interface MusicCommandsDeps {
@@ -156,13 +182,6 @@ export class MusicCommands {
   /** 面板按鈕 / 下拉選單的 custom_id 都以 `music:` 開頭。 */
   handlesComponent(customId: string): boolean {
     return customId.startsWith(COMPONENT_PREFIX);
-  }
-
-  async handleComponent(interaction: MessageComponentInteraction): Promise<void> {
-    await interaction.reply({
-      embeds: [infoEmbed('面板按鈕還在施工中,先用指令操作。')],
-      flags: MessageFlags.Ephemeral,
-    });
   }
 
   async handleSlash(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -194,14 +213,15 @@ export class MusicCommands {
         if (!interaction.deferred && !interaction.replied) await interaction.deferReply();
       },
       async reply(embed, options) {
-        const ephemeral = options?.ephemeral ?? false;
+        const components = options?.components ?? [];
         if (interaction.deferred || interaction.replied) {
-          await interaction.editReply({ embeds: [embed] });
+          await interaction.editReply({ embeds: [embed], components });
           return;
         }
         await interaction.reply({
           embeds: [embed],
-          ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+          components,
+          ...(options?.ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
         });
       },
     };
@@ -226,12 +246,138 @@ export class MusicCommands {
       async defer() {
         if ('sendTyping' in message.channel) await message.channel.sendTyping();
       },
-      async reply(embed) {
-        await message.reply({ embeds: [embed], allowedMentions: { repliedUser: false } });
+      async reply(embed, options) {
+        await message.reply({
+          embeds: [embed],
+          components: options?.components ?? [],
+          allowedMentions: { repliedUser: false },
+        });
       },
     };
 
     await this.#execute(ctx, name, rest);
+  }
+
+  /** 面板按鈕與佇列下拉選單。 */
+  async handleComponent(interaction: MessageComponentInteraction): Promise<void> {
+    const parsed = parseComponentId(interaction.customId);
+    const member = interaction.member;
+    if (!parsed || !interaction.inCachedGuild() || !member || !('voice' in member)) {
+      await interaction.reply({
+        embeds: [errorEmbed('這顆按鈕我不認得。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const session = this.#manager.get(interaction.guildId);
+    if (!session) {
+      // 舊面板:把按鈕拿掉,免得一直有人按。
+      await interaction.update({ components: [] }).catch(() => undefined);
+      await interaction.followUp({
+        embeds: [infoEmbed('這一輪播放已經結束了,再點一次歌就會有新的面板。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    try {
+      if (parsed.kind === 'jump') {
+        await this.#jump(interaction, session, member);
+        return;
+      }
+      await this.#button(interaction, session, member, parsed.action);
+    } catch (err) {
+      this.#log.error('面板操作失敗', {
+        custom_id: interaction.customId,
+        error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+      });
+      if (!interaction.replied && !interaction.deferred) {
+        await interaction
+          .reply({ embeds: [errorEmbed('這次沒成功,請再試一次。')], flags: MessageFlags.Ephemeral })
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  async #button(
+    interaction: MessageComponentInteraction<'cached'>,
+    session: GuildSession,
+    member: GuildMember,
+    action: ButtonAction,
+  ): Promise<void> {
+    if (action === 'queue') {
+      await interaction.reply({
+        embeds: [queueEmbed(session)],
+        components: queueComponents(session),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (action === 'save') {
+      await interaction.reply({
+        embeds: [infoEmbed('個人歌單還在施工中。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (!this.#manager.canControl(session, member)) {
+      await interaction.reply({
+        embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const name: ControlName = action === 'voldown' || action === 'volup' ? 'volume' : action;
+    const args = action === 'voldown' ? ['-'] : action === 'volup' ? ['+'] : [];
+    const outcome = this.#perform(session, member, name, args);
+
+    if (name === 'stop') {
+      // session 已經結束,面板由 panel.ts 的 ended 處理改成「已結束」。
+      await interaction.deferUpdate();
+      return;
+    }
+    if (outcome.quiet) {
+      await interaction.reply({ embeds: [infoEmbed(outcome.text)], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    session.note(outcome.text);
+    await interaction.update(panelPayload(session));
+  }
+
+  async #jump(
+    interaction: MessageComponentInteraction<'cached'>,
+    session: GuildSession,
+    member: GuildMember,
+  ): Promise<void> {
+    if (!interaction.isStringSelectMenu()) return;
+    if (!this.#manager.canControl(session, member)) {
+      await interaction.reply({
+        embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const position = parseJumpValue(session, interaction.values[0] ?? '');
+    if (position === null) {
+      await interaction.update({
+        embeds: [queueEmbed(session)],
+        components: queueComponents(session),
+      });
+      await interaction.followUp({
+        embeds: [infoEmbed('佇列已經變了,清單重新整理過,再選一次。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const target = session.jumpTo(position);
+    if (target) session.note(`${member.displayName} 跳到了 ${target.title}`);
+    await interaction.update({
+      embeds: [queueEmbed(session)],
+      components: queueComponents(session),
+    });
   }
 
   async #execute(ctx: CommandContext, name: CommandName, args: readonly string[]): Promise<void> {
@@ -295,7 +441,9 @@ export class MusicCommands {
       await ctx.reply(infoEmbed('現在沒有在播東西。'), { ephemeral: true });
       return;
     }
-    await ctx.reply(queueEmbed(session));
+    // 直接把面板再貼一次(含按鈕),之後的更新仍然只編輯原本那一則。
+    const payload = panelPayload(session);
+    await ctx.reply(payload.embeds[0] as APIEmbed, { components: payload.components });
   }
 
   async #queue(ctx: CommandContext): Promise<void> {
@@ -304,10 +452,10 @@ export class MusicCommands {
       await ctx.reply(infoEmbed('佇列是空的,也沒有在播東西。'), { ephemeral: true });
       return;
     }
-    await ctx.reply(queueEmbed(session), { ephemeral: true });
+    await ctx.reply(queueEmbed(session), { ephemeral: true, components: queueComponents(session) });
   }
 
-  async #control(ctx: CommandContext, name: CommandName, args: readonly string[]): Promise<void> {
+  async #control(ctx: CommandContext, name: ControlName, args: readonly string[]): Promise<void> {
     const session = this.#manager.get(ctx.member.guild.id);
     if (!session) {
       await ctx.reply(infoEmbed('現在沒有在播東西。'), { ephemeral: true });
@@ -319,72 +467,67 @@ export class MusicCommands {
       });
       return;
     }
+    const outcome = this.#perform(session, ctx.member, name, args);
+    if (!outcome.quiet && name !== 'stop') session.note(outcome.text);
+    await ctx.reply(infoEmbed(outcome.text, outcome.color), {
+      ...(outcome.quiet ? { ephemeral: true } : {}),
+    });
+  }
 
+  /**
+   * 真正改狀態的地方。指令與按鈕都走這裡,所以「跳過會發生什麼」只寫一次。
+   * 文字裡用顯示名稱而不是 <@mention>:它也會出現在面板 footer,那裡不會渲染 mention。
+   */
+  #perform(
+    session: GuildSession,
+    member: GuildMember,
+    name: ControlName,
+    args: readonly string[],
+  ): Outcome {
+    const who = member.displayName;
     switch (name) {
       case 'skip': {
         const skipped = session.current;
-        if (!session.skip() || !skipped) {
-          await ctx.reply(infoEmbed('沒有在播的歌可以跳。'), { ephemeral: true });
-          return;
-        }
-        await ctx.reply(infoEmbed(`⏭ <@${ctx.member.id}> 跳過了 **${skipped.title}**`));
-        return;
+        if (!skipped || !session.skip()) return { text: '沒有在播的歌可以跳。', quiet: true };
+        return { text: `⏭ ${who} 跳過了 ${skipped.title}` };
       }
       case 'prev': {
-        if (!session.previous()) {
-          await ctx.reply(infoEmbed('沒有上一首了。'), { ephemeral: true });
-          return;
-        }
-        await ctx.reply(infoEmbed(`⏮ <@${ctx.member.id}> 回到上一首`));
-        return;
+        if (!session.previous()) return { text: '沒有上一首了。', quiet: true };
+        return { text: `⏮ ${who} 回到上一首` };
       }
       case 'pause': {
         const state = session.togglePause();
-        if (state === null) {
-          await ctx.reply(infoEmbed('沒有在播的歌。'), { ephemeral: true });
-          return;
-        }
-        await ctx.reply(
-          state === 'paused'
-            ? infoEmbed(`⏸ <@${ctx.member.id}> 暫停了播放`, COLOR.paused)
-            : infoEmbed(`▶ <@${ctx.member.id}> 繼續播放`, COLOR.playing),
-        );
-        return;
+        if (state === null) return { text: '沒有在播的歌。', quiet: true };
+        return state === 'paused'
+          ? { text: `⏸ ${who} 暫停了播放`, color: COLOR.paused }
+          : { text: `▶ ${who} 繼續播放`, color: COLOR.playing };
       }
       case 'stop': {
         session.stop();
-        await ctx.reply(infoEmbed(`⏹ <@${ctx.member.id}> 停止了播放,我先離開語音頻道。`));
-        return;
+        return { text: `⏹ ${who} 停止了播放,我先離開語音頻道。` };
       }
       case 'volume': {
         const arg = args[0]?.trim();
         if (arg === undefined || arg === '') {
-          await ctx.reply(
-            infoEmbed(`🔊 目前音量 **${session.volume}**(${VOLUME_MIN}–${VOLUME_MAX})`),
-            {
-              ephemeral: true,
-            },
-          );
-          return;
+          return {
+            text: `🔊 目前音量 ${session.volume}(${VOLUME_MIN}–${VOLUME_MAX})`,
+            quiet: true,
+          };
         }
         let target: number;
         if (arg === '+' || arg === 'up') target = session.volume + VOLUME_STEP;
         else if (arg === '-' || arg === 'down') target = session.volume - VOLUME_STEP;
         else target = Number.parseInt(arg, 10);
         if (!Number.isFinite(target)) {
-          await ctx.reply(errorEmbed(`音量要是 ${VOLUME_MIN}–${VOLUME_MAX} 的數字,或 + / -。`), {
-            ephemeral: true,
-          });
-          return;
+          return { text: `音量要是 ${VOLUME_MIN}–${VOLUME_MAX} 的數字,或 + / -。`, quiet: true };
         }
         const applied = session.setVolume(target);
-        await ctx.reply(infoEmbed(`🔊 <@${ctx.member.id}> 把音量調到 **${applied}**`));
-        return;
+        return { text: `🔊 ${who} 把音量調到 ${applied}` };
       }
       case 'shuffle': {
         const n = session.shuffle();
-        await ctx.reply(infoEmbed(n > 0 ? `🔀 打亂了 ${n} 首` : '佇列是空的,沒東西可以打亂。'));
-        return;
+        if (n < 2) return { text: '佇列不到兩首,沒東西可以打亂。', quiet: true };
+        return { text: `🔀 ${who} 打亂了 ${n} 首` };
       }
       case 'loop': {
         const requested = args[0]?.toLowerCase();
@@ -395,11 +538,10 @@ export class MusicCommands {
         } else {
           mode = session.cycleLoop();
         }
-        await ctx.reply(infoEmbed(`🔁 循環模式:**${loopLabel(mode)}**`));
-        return;
+        return { text: `🔁 ${who} 把循環切成「${loopLabel(mode)}」` };
       }
       default:
-        return;
+        return { text: '不認得這個操作。', quiet: true };
     }
   }
 }
@@ -410,8 +552,4 @@ export function requesterOf(member: GuildMember): Requester {
     name: member.displayName,
     avatarUrl: member.displayAvatarURL({ extension: 'png', size: 128 }),
   };
-}
-
-export function isMusicSession(value: unknown): value is GuildSession {
-  return typeof value === 'object' && value !== null && 'queue' in value;
 }

@@ -1,13 +1,16 @@
 // 「正在播放」面板。
 //
 // 規則(grill Q8):同一個 session 只有一則面板,換歌、暫停、音量全部就地編輯;
-// session 結束後把面板改成「已結束」,下一個 session 再貼新的。
+// session 結束後把面板改成「已結束」並拿掉按鈕,下一個 session 再貼新的。
 //
 // 這支檔案訂閱 manager 的事件,是音樂模組裡唯一會主動往頻道發訊息的地方。
+// 按鈕按下去的即時更新則由 commands.ts 透過 interaction.update 做,
+// 兩邊都用這裡的 panelPayload(),所以長相只有一份。
 
 import type { APIEmbed, Client } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
+import { panelComponents } from './components.ts';
 import { COLOR, errorEmbed, formatDuration, loopLabel, trackLink } from './embeds.ts';
 import type { MusicManager } from './manager.ts';
 import type { EndReason, GuildSession } from './session.ts';
@@ -20,6 +23,8 @@ export interface PanelDeps {
 
 /** 連續的 change 事件(例如連按音量)合併成一次編輯,免得撞 Discord 的 rate limit。 */
 const EDIT_DEBOUNCE_MS = 400;
+/** 播放中每隔這麼久重畫一次,讓進度條會動。Discord 對同一則訊息的編輯約 5 次 / 5 秒,綽綽有餘。 */
+const PROGRESS_TICK_MS = 20_000;
 
 const END_TEXT: Record<EndReason, string> = {
   stopped: '已停止播放。',
@@ -29,6 +34,16 @@ const END_TEXT: Record<EndReason, string> = {
   shutdown: 'Bot 重新啟動,播放結束。',
 };
 
+const BAR_SEGMENTS = 14;
+
+export function progressBar(elapsedMs: number, totalMs: number): string {
+  if (totalMs <= 0) return `🔴 直播 · ${formatDuration(elapsedMs)}`;
+  const ratio = Math.max(0, Math.min(1, elapsedMs / totalMs));
+  const knob = Math.round(ratio * (BAR_SEGMENTS - 1));
+  const bar = '▬'.repeat(knob) + '🔘' + '▬'.repeat(BAR_SEGMENTS - 1 - knob);
+  return `${bar}\n\`${formatDuration(elapsedMs)} / ${formatDuration(totalMs)}\``;
+}
+
 export function nowPlayingEmbed(session: GuildSession): APIEmbed {
   const track = session.current;
   if (!track) {
@@ -36,9 +51,16 @@ export function nowPlayingEmbed(session: GuildSession): APIEmbed {
       color: COLOR.neutral,
       title: '沒有在播的歌',
       description: `用 \`/play\` 或 \`!p 關鍵字\` 點歌。`,
+      ...(session.lastAction ? { footer: { text: session.lastAction } } : {}),
     };
   }
   const next = session.queue[0];
+  const description = [
+    track.uploader ? `**${track.uploader}**` : null,
+    progressBar(session.elapsedMs, track.durationMs),
+  ]
+    .filter(Boolean)
+    .join('\n');
   return {
     color: session.paused ? COLOR.paused : COLOR.playing,
     author: {
@@ -47,28 +69,35 @@ export function nowPlayingEmbed(session: GuildSession): APIEmbed {
     },
     title: (session.paused ? '⏸ ' : '▶ ') + track.title,
     url: track.url,
-    ...(track.uploader ? { description: `**${track.uploader}**` } : {}),
+    description,
     thumbnail: { url: track.thumbnailUrl },
     fields: [
-      { name: '長度', value: formatDuration(track.durationMs), inline: true },
       { name: '音量', value: String(session.volume), inline: true },
       { name: '循環', value: loopLabel(session.loop), inline: true },
+      { name: '佇列', value: `${session.queue.length} 首`, inline: true },
       {
-        name: `接下來(${session.queue.length} 首)`,
-        value: next ? `${trackLink(next)} · <@${next.requestedBy.id}>` : '佇列是空的',
+        name: '接下來',
+        value: next ? `${trackLink(next)} · ${next.requestedBy.name}` : '佇列是空的',
         inline: false,
       },
     ],
+    ...(session.lastAction ? { footer: { text: session.lastAction } } : {}),
   };
+}
+
+export function panelPayload(session: GuildSession) {
+  return { embeds: [nowPlayingEmbed(session)], components: panelComponents(session) };
 }
 
 export class MusicPanel {
   readonly #client: Client;
+  readonly #manager: MusicManager;
   readonly #log: Logger;
   readonly #timers = new Map<string, NodeJS.Timeout>();
 
   constructor(deps: PanelDeps) {
     this.#client = deps.client;
+    this.#manager = deps.manager;
     this.#log = deps.log.child({ component: 'music-panel' });
 
     deps.manager.on('trackStart', (session) => this.#schedule(session));
@@ -80,6 +109,13 @@ export class MusicPanel {
       this.#cancel(session.guildId);
       void this.#finish(session, reason);
     });
+
+    const ticker = setInterval(() => {
+      for (const session of this.#manager.sessions()) {
+        if (session.current && !session.paused) this.#schedule(session);
+      }
+    }, PROGRESS_TICK_MS);
+    ticker.unref();
   }
 
   #schedule(session: GuildSession): void {
@@ -102,7 +138,7 @@ export class MusicPanel {
     if (session.destroyed) return;
     const channel = await this.#textChannel(session);
     if (!channel) return;
-    const payload = { embeds: [nowPlayingEmbed(session)] };
+    const payload = panelPayload(session);
 
     try {
       if (session.panelMessageId) {

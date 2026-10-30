@@ -74,6 +74,8 @@ export class GuildSession extends EventEmitter<SessionEvents> {
   loop: LoopMode = 'off';
   /** 面板訊息的 id;同一個 session 只有一則,換歌就地編輯。 */
   panelMessageId: string | null = null;
+  /** 最近一次操作的描述(「小明 跳過了 …」),顯示在面板 footer 讓其他人知道是誰按的。 */
+  lastAction: string | null = null;
 
   readonly #player: AudioPlayer;
   readonly #connection: VoiceConnection;
@@ -271,6 +273,12 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     this.queue.length = 0;
     this.emit('change');
     return n;
+  }
+
+  /** 記下是誰做了什麼,並讓面板重畫。 */
+  note(text: string): void {
+    this.lastAction = text;
+    this.emit('change');
   }
 
   /** 語音頻道人數變了(不含 bot)。0 就開始倒數離開。 */

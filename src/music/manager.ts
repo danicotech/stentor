@@ -77,6 +77,10 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
     return this.#ytdlp;
   }
 
+  sessions(): Iterable<GuildSession> {
+    return this.#sessions.values();
+  }
+
   /**
    * 操作權限(grill Q6):同一語音頻道的人、這首歌的點歌人、或管理員。
    */
