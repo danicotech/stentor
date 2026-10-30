@@ -39,18 +39,23 @@ export function ensureFonts(log?: Logger): void {
   fontsReady = true;
   // 拍立得的手寫歌名用 theatron 素材裡的王漢宗中行書(完整字集)。
   // web/public/fonts/guanju-brush.ttf 是它的子集,只有「觀局雅集」四個字,不能拿來寫歌名。
-  const brush = fileURLToPath(
+  // 容器裡那個相對路徑不存在,改由 CARD_BRUSH_FONT 指向掛進來的檔案。
+  const brushFromRepo = fileURLToPath(
     new URL('../../../theatron/sources/lunjian/lab/font/王漢宗中行書繁.ttf', import.meta.url),
   );
+  const brush = process.env['CARD_BRUSH_FONT'] || brushFromRepo;
   const candidates: ReadonlyArray<readonly [string, string]> = [
+    // Windows
     ['C:/Windows/Fonts/msjh.ttc', FONT_TEXT],
     ['C:/Windows/Fonts/msjhbd.ttc', FONT_TEXT],
     ['C:/Windows/Fonts/consola.ttf', FONT_MONO],
     ['C:/Windows/Fonts/consolab.ttf', FONT_MONO],
-    [brush, FONT_BRUSH],
-    // Linux 容器裡的備援
+    // Debian 容器(fonts-noto-cjk、fonts-dejavu-core)
     ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', FONT_TEXT],
+    ['/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc', FONT_TEXT],
     ['/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf', FONT_MONO],
+    ['/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf', FONT_MONO],
+    [brush, FONT_BRUSH],
   ];
   let loaded = 0;
   for (const [path, alias] of candidates) {

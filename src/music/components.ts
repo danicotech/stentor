@@ -21,7 +21,17 @@ import { VOLUME_DEFAULT, VOLUME_MAX, VOLUME_MIN, VOLUME_STEP } from './types.ts'
 export const COMPONENT_PREFIX = 'music:';
 
 export type ButtonAction =
-  'prev' | 'pause' | 'skip' | 'stop' | 'voldown' | 'volup' | 'shuffle' | 'loop' | 'queue' | 'save';
+  | 'prev'
+  | 'pause'
+  | 'skip'
+  | 'stop'
+  | 'voldown'
+  | 'volup'
+  | 'shuffle'
+  | 'loop'
+  | 'queue'
+  | 'clear'
+  | 'save';
 
 const BUTTON_ACTIONS: ReadonlySet<string> = new Set<ButtonAction>([
   'prev',
@@ -33,6 +43,7 @@ const BUTTON_ACTIONS: ReadonlySet<string> = new Set<ButtonAction>([
   'shuffle',
   'loop',
   'queue',
+  'clear',
   'save',
 ]);
 
@@ -131,7 +142,8 @@ export function panelComponents(session: GuildSession): Row[] {
       ),
     ]),
     row([
-      button('queue', '📋', `佇列 ${session.queue.length}`, ButtonStyle.Secondary),
+      button('queue', '📋', '歌曲清單', ButtonStyle.Secondary),
+      button('clear', '🧹', '清空歌單', ButtonStyle.Secondary, session.queue.length === 0),
       button('save', '❤️', '存歌單', ButtonStyle.Secondary, !playing),
     ]),
   ];
