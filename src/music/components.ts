@@ -3,10 +3,7 @@
 // custom_id 格式:`music:btn:<動作>`、`music:jump`。第一段 `music` 不在路由表裡,
 // gateway 看到就直接交給音樂模組(commands.ts 開頭有說明為什麼)。
 //
-// 兩排的配置是 grill Q14 定的:
-//   第一排 ⏮ ⏯ ⏭ ⏹ 🔉
-//   第二排 🔊 🔀 🔁 📋 ❤️
-// 一排最多五顆是 Discord 的限制,所以音量加減被拆到兩排。
+// 按鈕的集合是 grill Q14 定的;排法在 panelComponents 的註解。
 
 import { ButtonStyle, ComponentType } from 'discord.js';
 import type {
@@ -79,35 +76,39 @@ type Row = APIActionRowComponent<APIComponentInMessageActionRow>;
 export function panelComponents(session: GuildSession): Row[] {
   const playing = session.current !== null;
   const loopLabel = session.loop === 'one' ? '單曲' : session.loop === 'all' ? '全部' : '循環';
+  const row = (components: APIButtonComponentWithCustomId[]): Row => ({
+    type: ComponentType.ActionRow,
+    components,
+  });
+  // 四排、每排不超過四顆(2026-10-31 使用者反映兩排各五顆太擠):
+  // 播放控制 / 音量 / 播放模式 / 清單。
   return [
-    {
-      type: ComponentType.ActionRow,
-      components: [
-        button('prev', '⏮', '上一首', ButtonStyle.Secondary, session.history.length === 0),
-        session.paused
-          ? button('pause', '▶', '繼續', ButtonStyle.Success, !playing)
-          : button('pause', '⏸', '暫停', ButtonStyle.Primary, !playing),
-        button('skip', '⏭', '下一首', ButtonStyle.Secondary, !playing),
-        button('stop', '⏹', '停止', ButtonStyle.Danger),
-        button('voldown', '🔉', '音量 −', ButtonStyle.Secondary, session.volume <= VOLUME_MIN),
-      ],
-    },
-    {
-      type: ComponentType.ActionRow,
-      components: [
-        button('volup', '🔊', '音量 +', ButtonStyle.Secondary, session.volume >= VOLUME_MAX),
-        button('shuffle', '🔀', '隨機', ButtonStyle.Secondary, session.queue.length < 2),
-        button(
-          'loop',
-          '🔁',
-          loopLabel,
-          session.loop === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success,
-        ),
-        button('queue', '📋', `佇列 ${session.queue.length}`, ButtonStyle.Secondary),
-        // 歌單是第四階段(hestia 那一側)才有的東西,先擺著但不能按。
-        button('save', '❤️', '存歌單', ButtonStyle.Secondary, true),
-      ],
-    },
+    row([
+      button('prev', '⏮', '上一首', ButtonStyle.Secondary, session.history.length === 0),
+      session.paused
+        ? button('pause', '▶', '繼續', ButtonStyle.Success, !playing)
+        : button('pause', '⏸', '暫停', ButtonStyle.Primary, !playing),
+      button('skip', '⏭', '下一首', ButtonStyle.Secondary, !playing),
+      button('stop', '⏹', '停止', ButtonStyle.Danger),
+    ]),
+    row([
+      button('voldown', '🔉', '音量 −', ButtonStyle.Secondary, session.volume <= VOLUME_MIN),
+      button('volup', '🔊', '音量 +', ButtonStyle.Secondary, session.volume >= VOLUME_MAX),
+    ]),
+    row([
+      button('shuffle', '🔀', '隨機', ButtonStyle.Secondary, session.queue.length < 2),
+      button(
+        'loop',
+        '🔁',
+        loopLabel,
+        session.loop === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success,
+      ),
+    ]),
+    row([
+      button('queue', '📋', `佇列 ${session.queue.length}`, ButtonStyle.Secondary),
+      // 歌單是第四階段(hestia 那一側)才有的東西,先擺著但不能按。
+      button('save', '❤️', '存歌單', ButtonStyle.Secondary, true),
+    ]),
   ];
 }
 
