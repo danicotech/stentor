@@ -30,7 +30,8 @@ export type LoopMode = 'off' | 'one' | 'all';
 
 export const VOLUME_MIN = 0;
 export const VOLUME_MAX = 200;
-export const VOLUME_DEFAULT = 100;
+/** 2026-10-31 使用者反映 100 太大聲,預設改 50。 */
+export const VOLUME_DEFAULT = 50;
 export const VOLUME_STEP = 10;
 
 /** 一次最多從 YouTube 播放清單排幾首進佇列。flat 解析 500 首約 10 秒,再多就不像「點歌」了。 */

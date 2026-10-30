@@ -32,6 +32,7 @@ import {
 import { COLOR, errorEmbed, infoEmbed, loopLabel, queueEmbed, queuedEmbed } from './embeds.ts';
 import { MusicError, type MusicManager } from './manager.ts';
 import { panelPayload } from './panel.ts';
+import { PLAYLIST_COMMAND, type PlaylistCommands } from './playlists.ts';
 import type { GuildSession } from './session.ts';
 import { VOLUME_MAX, VOLUME_MIN, VOLUME_STEP, type LoopMode, type Requester } from './types.ts';
 import { YtDlpError } from './ytdlp.ts';
@@ -52,10 +53,11 @@ type CommandName =
   | 'loop'
   | 'np'
   | 'card'
-  | 'help';
+  | 'help'
+  | 'playlist';
 
 /** 會動到播放狀態、因此要檢查權限的那些。 */
-type ControlName = Exclude<CommandName, 'play' | 'queue' | 'np' | 'card' | 'help'>;
+type ControlName = Exclude<CommandName, 'play' | 'queue' | 'np' | 'card' | 'help' | 'playlist'>;
 
 const ALIASES: Readonly<Record<string, CommandName>> = {
   p: 'play',
@@ -94,6 +96,8 @@ const ALIASES: Readonly<Record<string, CommandName>> = {
   help: 'help',
   h: 'help',
   music: 'help',
+  pl: 'playlist',
+  playlist: 'playlist',
 };
 
 export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
@@ -110,6 +114,7 @@ export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
   'np',
   'card',
   'help',
+  'playlist',
 ]);
 
 export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody[] {
@@ -134,6 +139,7 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
     { name: 'np', description: '現在在播什麼' },
     { name: 'clear', description: '清空佇列(正在播的那首不動)' },
     { name: 'help', description: '音樂指令一覽(含 ! 快速指令)' },
+    PLAYLIST_COMMAND,
     {
       name: 'card',
       description: '這個伺服器的「正在播放」卡片樣板',
@@ -191,7 +197,7 @@ interface ReplyOptions {
 }
 
 /** slash 與訊息兩種來源共用的回覆介面。 */
-interface CommandContext {
+export interface CommandContext {
   readonly member: GuildMember;
   readonly channelId: string;
   /** 會花超過 3 秒的指令先叫這個卡位。 */
@@ -209,15 +215,18 @@ interface Outcome {
 
 export interface MusicCommandsDeps {
   readonly manager: MusicManager;
+  readonly playlists: PlaylistCommands;
   readonly log: Logger;
 }
 
 export class MusicCommands {
   readonly #manager: MusicManager;
+  readonly #playlists: PlaylistCommands;
   readonly #log: Logger;
 
   constructor(deps: MusicCommandsDeps) {
     this.#manager = deps.manager;
+    this.#playlists = deps.playlists;
     this.#log = deps.log.child({ component: 'music-commands' });
   }
 
@@ -254,6 +263,15 @@ export class MusicCommands {
     if (name === 'card') {
       const style = interaction.options.getString('style', false);
       if (style) args.push(style);
+    }
+    if (name === 'playlist') {
+      args.push(interaction.options.getSubcommand(true));
+      const pname = interaction.options.getString('name', false);
+      if (pname) args.push(pname);
+      const url = interaction.options.getString('url', false);
+      if (url) args.push(url);
+      const position = interaction.options.getInteger('position', false);
+      if (position !== null) args.push(String(position));
     }
 
     const ctx: CommandContext = {
@@ -324,6 +342,11 @@ export class MusicCommands {
     }
 
     const session = this.#manager.get(interaction.guildId);
+    if (parsed.kind === 'playlist') {
+      // 歌單的元件不需要正在播放(清除確認就是),所以在 session 檢查之前處理。
+      await this.#playlists.handleComponent(interaction, parsed, session);
+      return;
+    }
     if (!session) {
       // 舊面板:把按鈕拿掉,免得一直有人按。
       const notice = infoEmbed('這一輪播放已經結束了,再點一次歌就會有新的面板。');
@@ -376,10 +399,8 @@ export class MusicCommands {
       return;
     }
     if (action === 'save') {
-      await interaction.reply({
-        embeds: [infoEmbed('個人歌單還在施工中。')],
-        flags: MessageFlags.Ephemeral,
-      });
+      if (!interaction.isButton()) return;
+      await this.#playlists.handleSave(interaction, session);
       return;
     }
 
@@ -501,6 +522,9 @@ export class MusicCommands {
           return;
         case 'help':
           await ctx.reply(helpEmbed(), { ephemeral: true });
+          return;
+        case 'playlist':
+          await this.#playlists.run(ctx, args);
           return;
         default:
           await this.#control(ctx, name, args);
@@ -721,6 +745,10 @@ export function helpEmbed(): APIEmbed {
     ['loop', '循環:`!loop one|all|off`,不給就切換'],
     ['card', '卡片樣板'],
     ['help', '這張表'],
+    [
+      'playlist',
+      '個人歌單:`!pl`、`!pl create 名稱`、`!pl add 名稱`、`!pl import 名稱 清單網址`、`!pl play 名稱`、`!pl clear`',
+    ],
   ];
   return {
     color: COLOR.neutral,

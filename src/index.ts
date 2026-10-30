@@ -24,6 +24,7 @@ import { YtDlp } from './music/ytdlp.ts';
 import { MusicManager } from './music/manager.ts';
 import { MusicCommands } from './music/commands.ts';
 import { MusicPanel } from './music/panel.ts';
+import { PlaylistCommands } from './music/playlists.ts';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -70,7 +71,13 @@ async function main(): Promise<void> {
     idleLeaveMs: config.musicIdleLeaveMs,
     log,
   });
-  const musicCommands = new MusicCommands({ manager: musicManager, log });
+  const playlists = new PlaylistCommands({
+    client: clients.music,
+    manager: musicManager,
+    webBaseUrl: config.webBaseUrl,
+    log,
+  });
+  const musicCommands = new MusicCommands({ manager: musicManager, playlists, log });
 
   const gateway = createGateway({
     config,

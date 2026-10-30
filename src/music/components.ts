@@ -16,7 +16,7 @@ import type {
 import { clamp, LIMITS } from '../render/limits.ts';
 import { formatDuration } from './embeds.ts';
 import type { GuildSession } from './session.ts';
-import { VOLUME_MAX, VOLUME_MIN, VOLUME_STEP } from './types.ts';
+import { VOLUME_DEFAULT, VOLUME_MAX, VOLUME_MIN, VOLUME_STEP } from './types.ts';
 
 export const COMPONENT_PREFIX = 'music:';
 
@@ -36,10 +36,18 @@ const BUTTON_ACTIONS: ReadonlySet<string> = new Set<ButtonAction>([
   'save',
 ]);
 
+export interface PlaylistComponent {
+  readonly kind: 'playlist';
+  readonly action: string;
+  /** 動作後面的參數(例如要存的影片 id);沒有就是空字串。 */
+  readonly arg: string;
+}
+
 export type ParsedComponent =
   | { readonly kind: 'button'; readonly action: ButtonAction }
   | { readonly kind: 'jump' }
-  | { readonly kind: 'volume' };
+  | { readonly kind: 'volume' }
+  | PlaylistComponent;
 
 export function buttonId(action: ButtonAction): string {
   return `${COMPONENT_PREFIX}btn:${action}`;
@@ -51,6 +59,8 @@ export const VOLUME_SELECT_ID = `${COMPONENT_PREFIX}vol`;
 export function parseComponentId(customId: string): ParsedComponent | null {
   if (customId === JUMP_SELECT_ID) return { kind: 'jump' };
   if (customId === VOLUME_SELECT_ID) return { kind: 'volume' };
+  const pl = /^music:pl:([a-z]+)(?::(.*))?$/.exec(customId);
+  if (pl) return { kind: 'playlist', action: pl[1] as string, arg: pl[2] ?? '' };
   const match = /^music:btn:([a-z]+)$/.exec(customId);
   const action = match?.[1];
   if (action && BUTTON_ACTIONS.has(action))
@@ -107,8 +117,7 @@ export function panelComponents(session: GuildSession): Row[] {
     ]),
     row([
       button('queue', '📋', `佇列 ${session.queue.length}`, ButtonStyle.Secondary),
-      // 歌單是第四階段(hestia 那一側)才有的東西,先擺著但不能按。
-      button('save', '❤️', '存歌單', ButtonStyle.Secondary, true),
+      button('save', '❤️', '存歌單', ButtonStyle.Secondary, !playing),
     ]),
   ];
 }
@@ -119,7 +128,7 @@ export function volumeSelect(session: GuildSession): APIStringSelectComponent {
   for (let v = VOLUME_MIN; v <= VOLUME_MAX; v += VOLUME_STEP) {
     options.push({
       value: String(v),
-      label: `${v === 0 ? '🔇' : v <= 60 ? '🔉' : '🔊'} 音量 ${v}${v === 100 ? '(預設)' : ''}`,
+      label: `${v === 0 ? '🔇' : v <= 60 ? '🔉' : '🔊'} 音量 ${v}${v === VOLUME_DEFAULT ? '(預設)' : ''}`,
       default: v === session.volume,
     });
   }

@@ -16,6 +16,7 @@ import { createConnectTransport } from '@connectrpc/connect-node';
 import { ActivityService } from '../gen/hestia/platform/v1/activity_pb.ts';
 import { DailyService } from '../gen/hestia/platform/v1/daily_pb.ts';
 import { MeService } from '../gen/hestia/platform/v1/me_pb.ts';
+import { MusicPlaylistService } from '../gen/hestia/platform/v1/music_pb.ts';
 import { NotificationService } from '../gen/hestia/platform/v1/notification_pb.ts';
 import { PlayService } from '../gen/hestia/platform/v1/play_pb.ts';
 import { ShopService } from '../gen/hestia/platform/v1/shop_pb.ts';
@@ -54,6 +55,8 @@ export interface PlatformClients {
   readonly notification: Client<typeof NotificationService>;
   /** 小遊戲 / 開箱 / 抽獎 / 寵物(schemas/25)。 */
   readonly play: Client<typeof PlayService>;
+  /** 個人歌單(schemas/29)。 */
+  readonly music: Client<typeof MusicPlaylistService>;
 }
 
 function serviceTokenInterceptor(token: string): Interceptor {
@@ -78,5 +81,6 @@ export function createPlatformClients(config: PlatformClientConfig): PlatformCli
     activity: createClient(ActivityService, transport),
     notification: createClient(NotificationService, transport),
     play: createClient(PlayService, transport),
+    music: createClient(MusicPlaylistService, transport),
   };
 }
