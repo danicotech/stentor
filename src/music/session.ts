@@ -85,6 +85,14 @@ export class GuildSession extends EventEmitter<SessionEvents> {
 
   #resource: AudioResource<Track> | null = null;
   #stream: OpenStream | null = null;
+  /**
+   * 預抓的下一首(效能):yt-dlp 的抽取要 5–8 秒,換歌時最難熬的就是這段。
+   * 目前這首一開始播,就把「接下來那首」的串流先開起來;ffmpeg 的 stdout 沒人讀,
+   * OS 的 pipe 填滿後兩個子程序會自然停在那裡等,不會把整首歌抓完。
+   * 真的輪到它時直接接上,換歌幾乎零等待。
+   */
+  #prefetch: { readonly track: Track; readonly opened: OpenStream } | null = null;
+  #prefetchTimer: NodeJS.Timeout | null = null;
   #humans: number;
   #idleTimer: NodeJS.Timeout | null = null;
   #destroyed = false;
@@ -137,6 +145,7 @@ export class GuildSession extends EventEmitter<SessionEvents> {
       selfMute: false,
     });
     this.#connection.subscribe(this.#player);
+    this.on('change', () => this.#schedulePrefetch());
     this.#connection.on(VoiceConnectionStatus.Disconnected, () => {
       void this.#onDisconnected();
     });
@@ -221,6 +230,13 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     if (!prev) return false;
     if (this.current) this.queue.unshift(this.current);
     this.#play(prev);
+    return true;
+  }
+
+  /** 這一首從頭再播一次。沒有在播回 false。 */
+  restart(): boolean {
+    if (!this.current) return false;
+    this.#play(this.current);
     return true;
   }
 
@@ -312,6 +328,9 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     this.#destroyed = true;
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     this.#idleTimer = null;
+    if (this.#prefetchTimer) clearTimeout(this.#prefetchTimer);
+    this.#prefetchTimer = null;
+    this.#dropPrefetch();
     this.#stopStream();
     this.#ignoreNextIdle = true;
     this.#player.stop(true);
@@ -365,7 +384,7 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     // 先開新串流、交給 player,最後才關舊的:順序反過來的話,舊串流一結束
     // player 就進 Idle,#advance 會搶在這裡之前再跳一首。
     const previous = this.#stream;
-    const opened = this.#ytdlp.openStream(track.url);
+    const opened = this.#takePrefetched(track) ?? this.#ytdlp.openStream(track.url);
     this.#stream = opened;
     this.#currentFailed = false;
 
@@ -406,6 +425,62 @@ export class GuildSession extends EventEmitter<SessionEvents> {
   #pushHistory(track: Track): void {
     this.history.push(track);
     if (this.history.length > MAX_HISTORY) this.history.shift();
+  }
+
+  /** 接下來會播誰:單曲循環就是自己,否則是佇列第一首。 */
+  #upcoming(): Track | null {
+    if (this.loop === 'one' && this.current) return this.current;
+    return this.queue[0] ?? null;
+  }
+
+  /**
+   * 對準預抓目標。延遲一秒再動手:連續的佇列變動(例如一次排 500 首、打亂)
+   * 只會開一次子程序;也讓正在播的那首先把自己的抽取跑完。
+   */
+  #schedulePrefetch(): void {
+    if (this.#destroyed) return;
+    if (this.#prefetchTimer) clearTimeout(this.#prefetchTimer);
+    this.#prefetchTimer = setTimeout(() => {
+      this.#prefetchTimer = null;
+      this.#prefetchUpcoming();
+    }, 1000);
+    this.#prefetchTimer.unref();
+  }
+
+  #prefetchUpcoming(): void {
+    if (this.#destroyed || !this.current) {
+      this.#dropPrefetch();
+      return;
+    }
+    const target = this.#upcoming();
+    if (!target) {
+      this.#dropPrefetch();
+      return;
+    }
+    if (this.#prefetch?.track.id === target.id) return;
+    this.#dropPrefetch();
+    const opened = this.#ytdlp.openStream(target.url);
+    const entry = { track: target, opened };
+    this.#prefetch = entry;
+    this.#log.debug('預抓下一首', { track_id: target.id });
+    void opened.failure.then((message) => {
+      // 預抓失敗就丟掉;輪到它時會重新開一次,錯誤那時再回報給使用者。
+      if (message !== null && this.#prefetch === entry) this.#dropPrefetch();
+    });
+  }
+
+  /** 要播的剛好是預抓的那首就直接拿來用。 */
+  #takePrefetched(track: Track): OpenStream | null {
+    const entry = this.#prefetch;
+    if (!entry || entry.track.id !== track.id) return null;
+    this.#prefetch = null;
+    this.#log.debug('使用預抓的串流', { track_id: track.id });
+    return entry.opened;
+  }
+
+  #dropPrefetch(): void {
+    this.#prefetch?.opened.stop();
+    this.#prefetch = null;
   }
 
   #stopStream(): void {

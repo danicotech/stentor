@@ -25,6 +25,7 @@ export type ButtonAction =
   | 'pause'
   | 'skip'
   | 'stop'
+  | 'restart'
   | 'voldown'
   | 'volup'
   | 'shuffle'
@@ -38,6 +39,7 @@ const BUTTON_ACTIONS: ReadonlySet<string> = new Set<ButtonAction>([
   'pause',
   'skip',
   'stop',
+  'restart',
   'voldown',
   'volup',
   'shuffle',
@@ -130,6 +132,7 @@ export function panelComponents(session: GuildSession): Row[] {
         : button('pause', '⏸', '暫停', ButtonStyle.Primary, !playing),
       button('skip', '⏭', '下一首', ButtonStyle.Secondary, !playing),
       button('stop', '⏹', '停止', ButtonStyle.Danger),
+      button('restart', '⏪', '重頭', ButtonStyle.Secondary, !playing),
     ]),
     { type: ComponentType.ActionRow, components: [volumeSelect(session)] },
     row([
@@ -151,8 +154,18 @@ export function panelComponents(session: GuildSession): Row[] {
 
 /** 音量下拉:0–200 每 10 一格(2026-10-31 使用者要求用下拉取代 +/− 按鈕)。 */
 export function volumeSelect(session: GuildSession): APIStringSelectComponent {
+  // Discord 一個下拉最多 25 個選項:0–100 每 5%(21 格)+ 125 / 150 / 175 / 200。
+  // 超過 100 是刻意放大,粗一點的格就夠。
+  const levels: number[] = [];
+  for (let v = VOLUME_MIN; v <= 100; v += VOLUME_STEP) levels.push(v);
+  for (let v = 125; v <= VOLUME_MAX; v += 25) levels.push(v);
+  if (!levels.includes(session.volume)) {
+    // 用指令設了不在格子上的值(例如 !vol 63):把它插進去,選單才不會顯示錯的預設
+    levels.push(session.volume);
+    levels.sort((a, b) => a - b);
+  }
   const options = [];
-  for (let v = VOLUME_MIN; v <= VOLUME_MAX; v += VOLUME_STEP) {
+  for (const v of levels.slice(0, LIMITS.selectOptions)) {
     options.push({
       value: String(v),
       label: `${v === 0 ? '🔇' : v <= 60 ? '🔉' : '🔊'} 音量 ${v}${v === VOLUME_DEFAULT ? '(預設)' : ''}`,

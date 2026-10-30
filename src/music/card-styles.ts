@@ -1,7 +1,7 @@
 // 卡片樣板的版面。每款一個函式,吃同一組輸入(曲目、進度、封面、頭像)。
 //
 //   vinyl     唱片機・星空:黑膠唱片 + 星空極光底(2026-10-31 使用者指定配色)
-//   aurora    極光全景:整片星空與極光簾幕,封面浮在左邊
+//   moonlight 暗夜月光 / dreamy 夢幻星空 / pinkmoon 粉月流星:三款主題夜空(card-themes.ts)
 //   ticket    名片票根:淺色紙卡、撕線、右側存根印著佇列與條碼
 //   blur      極簡模糊:封面放大模糊當背景
 //   cassette  卡帶:復古錄音帶,捲軸會隨播放轉
@@ -13,6 +13,8 @@
 
 import type { Image } from '@napi-rs/canvas';
 import { GlobalFonts } from '@napi-rs/canvas';
+
+import { drawDreamy, drawMoonlight, drawPinkMoon } from './card-themes.ts';
 
 import {
   barcodeWidths,
@@ -45,7 +47,9 @@ import {
 
 export const CARD_STYLES = [
   'vinyl',
-  'aurora',
+  'moonlight',
+  'dreamy',
+  'pinkmoon',
   'ticket',
   'blur',
   'cassette',
@@ -56,7 +60,9 @@ export type CardStyle = (typeof CARD_STYLES)[number];
 
 export const CARD_STYLE_LABEL: Readonly<Record<CardStyle, string>> = {
   vinyl: '唱片機・星空',
-  aurora: '極光全景',
+  moonlight: '暗夜月光',
+  dreamy: '夢幻星空',
+  pinkmoon: '粉月流星',
   ticket: '名片票根',
   blur: '極簡模糊',
   cassette: '卡帶',
@@ -183,105 +189,6 @@ function drawVinyl(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Imag
   });
   drawRequester(ctx, avatar, input, tx, 378, '#E6F0FF', accent);
   drawPills(ctx, input, tx + tw, 378, rgba(PALETTE.sky300, 0.16), '#E6F0FF');
-}
-
-// ── aurora:極光全景 ────────────────────────────────────────────────────
-
-function drawAuroraCard(
-  ctx: Ctx,
-  input: CardInput,
-  cover: Image | null,
-  avatar: Image | null,
-): void {
-  const accent = input.paused ? PALETTE.sky300 : PALETTE.aqua;
-  drawSkyBackground(ctx, W, H);
-  drawStarfield(ctx, W, H, input.track.id, 320, { sparkles: 10 });
-  drawAurora(ctx, W, H, [
-    {
-      y: 0.18,
-      amplitude: 46,
-      wavelength: 380,
-      phase: 0.8,
-      drop: 230,
-      color: PALETTE.teal,
-      alpha: 0.6,
-    },
-    {
-      y: 0.3,
-      amplitude: 30,
-      wavelength: 260,
-      phase: 2.6,
-      drop: 180,
-      color: PALETTE.aqua,
-      alpha: 0.38,
-    },
-    {
-      y: 0.08,
-      amplitude: 26,
-      wavelength: 540,
-      phase: 4.4,
-      drop: 150,
-      color: PALETTE.violet,
-      alpha: 0.34,
-    },
-    {
-      y: 0.42,
-      amplitude: 18,
-      wavelength: 200,
-      phase: 1.2,
-      drop: 120,
-      color: PALETTE.pink,
-      alpha: 0.18,
-    },
-  ]);
-
-  // 地平線的山影:讓極光有「在天上」的感覺
-  ctx.save();
-  ctx.fillStyle = '#04061A';
-  ctx.beginPath();
-  ctx.moveTo(0, H);
-  ctx.lineTo(0, H - 40);
-  const peaks = [60, 28, 72, 36, 90, 44, 66, 30, 80, 38, 58, 26, 70];
-  peaks.forEach((p, i) => {
-    const x = (i / (peaks.length - 1)) * W;
-    ctx.lineTo(x, H - p);
-  });
-  ctx.lineTo(W, H);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  // 封面:浮在左邊,帶極光色的光暈
-  ctx.save();
-  ctx.shadowColor = rgba(accent, 0.7);
-  ctx.shadowBlur = 50;
-  roundRect(ctx, 70, 62, 296, 296, 26);
-  ctx.fillStyle = PALETTE.sky900;
-  ctx.fill();
-  ctx.restore();
-  drawCoverRounded(ctx, cover, 70, 62, 296, 296, 26);
-  roundRect(ctx, 70, 62, 296, 296, 26);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = rgba(accent, 0.8);
-  ctx.stroke();
-
-  const tx = 430;
-  const tw = 710;
-  drawLabel(ctx, stateLabel(input), tx, 76, accent);
-  drawTitleBlock(ctx, input, tx, 136, tw, {
-    titleSize: 46,
-    titleColor: PALETTE.white,
-    subColor: PALETTE.sky300,
-  });
-  drawProgress(ctx, input, tx, 304, tw, 8, {
-    track: rgba(PALETTE.white, 0.18),
-    fill: accent,
-    knob: PALETTE.white,
-    text: PALETTE.sky300,
-    glow: accent,
-  });
-  drawRequester(ctx, avatar, input, tx, 378, PALETTE.white, accent);
-  drawPills(ctx, input, tx + tw, 378, rgba(PALETTE.white, 0.14), PALETTE.white);
 }
 
 // ── ticket:名片票根 ────────────────────────────────────────────────────
@@ -777,7 +684,9 @@ function drawPolaroid(ctx: Ctx, input: CardInput, cover: Image | null, avatar: I
 
 export const RENDERERS: Readonly<Record<CardStyle, Renderer>> = {
   vinyl: drawVinyl,
-  aurora: drawAuroraCard,
+  moonlight: drawMoonlight,
+  dreamy: drawDreamy,
+  pinkmoon: drawPinkMoon,
   ticket: drawTicket,
   blur: drawBlur,
   cassette: drawCassette,

@@ -46,6 +46,7 @@ type CommandName =
   | 'prev'
   | 'pause'
   | 'stop'
+  | 'restart'
   | 'clear'
   | 'queue'
   | 'volume'
@@ -93,6 +94,9 @@ const ALIASES: Readonly<Record<string, CommandName>> = {
   x: 'stop',
   clear: 'clear',
   c: 'clear',
+  restart: 'restart',
+  replay: 'restart',
+  again: 'restart',
   help: 'help',
   h: 'help',
   music: 'help',
@@ -106,6 +110,7 @@ export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
   'prev',
   'pause',
   'stop',
+  'restart',
   'clear',
   'queue',
   'volume',
@@ -138,6 +143,7 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
     { name: 'queue', description: '看佇列' },
     { name: 'np', description: '現在在播什麼' },
     { name: 'clear', description: '清空佇列(正在播的那首不動)' },
+    { name: 'restart', description: '這一首從頭再播' },
     { name: 'help', description: '音樂指令一覽(含 ! 快速指令)' },
     PLAYLIST_COMMAND,
     {
@@ -732,6 +738,10 @@ export class MusicCommands {
         }
         return { text: `🔁 ${who} 把循環切成「${loopLabel(mode)}」` };
       }
+      case 'restart': {
+        if (!session.restart() || !session.current) return { text: '沒有在播的歌。', quiet: true };
+        return { text: `⏪ ${who} 把 ${session.current.title} 從頭播` };
+      }
       case 'clear': {
         const n = session.clearQueue();
         if (n === 0) return { text: '佇列本來就是空的。', quiet: true };
@@ -757,6 +767,7 @@ export function helpEmbed(): APIEmbed {
     ['pause', '暫停 / 繼續'],
     ['stop', '停止並離開語音'],
     ['clear', '清空佇列'],
+    ['restart', '這一首從頭再播'],
     ['queue', '看佇列(可跳曲)'],
     ['np', '現在播什麼(重貼面板)'],
     ['volume', '音量:`!vol 80`、`!vol +`、`!vol -`'],
