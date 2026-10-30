@@ -25,6 +25,7 @@ import {
   COMPONENT_PREFIX,
   parseComponentId,
   parseJumpValue,
+  parseVolumeValue,
   queueComponents,
   type ButtonAction,
 } from './components.ts';
@@ -342,6 +343,10 @@ export class MusicCommands {
         await this.#jump(interaction, session, member);
         return;
       }
+      if (parsed.kind === 'volume') {
+        await this.#volumeSelect(interaction, session, member);
+        return;
+      }
       await this.#button(interaction, session, member, parsed.action);
     } catch (err) {
       this.#log.error('面板操作失敗', {
@@ -411,6 +416,38 @@ export class MusicCommands {
       this.#log,
     );
     // deferUpdate 之後 editReply 編輯的就是這則面板。
+    await interaction.editReply({ ...payload, attachments: [] });
+  }
+
+  async #volumeSelect(
+    interaction: MessageComponentInteraction<'cached'>,
+    session: GuildSession,
+    member: GuildMember,
+  ): Promise<void> {
+    if (!interaction.isStringSelectMenu()) return;
+    if (!this.#manager.canControl(session, member)) {
+      await interaction.reply({
+        embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const level = parseVolumeValue(interaction.values[0] ?? '');
+    if (level === null) {
+      await interaction.reply({
+        embeds: [errorEmbed('音量值不合法。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.deferUpdate();
+    const applied = session.setVolume(level);
+    session.note(`🔊 ${member.displayName} 把音量調到 ${applied}`);
+    const payload = await panelPayload(
+      session,
+      this.#manager.cardStyleOf(session.guildId),
+      this.#log,
+    );
     await interaction.editReply({ ...payload, attachments: [] });
   }
 

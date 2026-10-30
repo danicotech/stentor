@@ -16,7 +16,7 @@ import type {
 import { clamp, LIMITS } from '../render/limits.ts';
 import { formatDuration } from './embeds.ts';
 import type { GuildSession } from './session.ts';
-import { VOLUME_MAX, VOLUME_MIN } from './types.ts';
+import { VOLUME_MAX, VOLUME_MIN, VOLUME_STEP } from './types.ts';
 
 export const COMPONENT_PREFIX = 'music:';
 
@@ -37,16 +37,20 @@ const BUTTON_ACTIONS: ReadonlySet<string> = new Set<ButtonAction>([
 ]);
 
 export type ParsedComponent =
-  { readonly kind: 'button'; readonly action: ButtonAction } | { readonly kind: 'jump' };
+  | { readonly kind: 'button'; readonly action: ButtonAction }
+  | { readonly kind: 'jump' }
+  | { readonly kind: 'volume' };
 
 export function buttonId(action: ButtonAction): string {
   return `${COMPONENT_PREFIX}btn:${action}`;
 }
 
 export const JUMP_SELECT_ID = `${COMPONENT_PREFIX}jump`;
+export const VOLUME_SELECT_ID = `${COMPONENT_PREFIX}vol`;
 
 export function parseComponentId(customId: string): ParsedComponent | null {
   if (customId === JUMP_SELECT_ID) return { kind: 'jump' };
+  if (customId === VOLUME_SELECT_ID) return { kind: 'volume' };
   const match = /^music:btn:([a-z]+)$/.exec(customId);
   const action = match?.[1];
   if (action && BUTTON_ACTIONS.has(action))
@@ -91,10 +95,7 @@ export function panelComponents(session: GuildSession): Row[] {
       button('skip', '⏭', '下一首', ButtonStyle.Secondary, !playing),
       button('stop', '⏹', '停止', ButtonStyle.Danger),
     ]),
-    row([
-      button('voldown', '🔉', '音量 −', ButtonStyle.Secondary, session.volume <= VOLUME_MIN),
-      button('volup', '🔊', '音量 +', ButtonStyle.Secondary, session.volume >= VOLUME_MAX),
-    ]),
+    { type: ComponentType.ActionRow, components: [volumeSelect(session)] },
     row([
       button('shuffle', '🔀', '隨機', ButtonStyle.Secondary, session.queue.length < 2),
       button(
@@ -110,6 +111,33 @@ export function panelComponents(session: GuildSession): Row[] {
       button('save', '❤️', '存歌單', ButtonStyle.Secondary, true),
     ]),
   ];
+}
+
+/** 音量下拉:0–200 每 10 一格(2026-10-31 使用者要求用下拉取代 +/− 按鈕)。 */
+export function volumeSelect(session: GuildSession): APIStringSelectComponent {
+  const options = [];
+  for (let v = VOLUME_MIN; v <= VOLUME_MAX; v += VOLUME_STEP) {
+    options.push({
+      value: String(v),
+      label: `${v === 0 ? '🔇' : v <= 60 ? '🔉' : '🔊'} 音量 ${v}${v === 100 ? '(預設)' : ''}`,
+      default: v === session.volume,
+    });
+  }
+  return {
+    type: ComponentType.StringSelect,
+    custom_id: VOLUME_SELECT_ID,
+    placeholder: `🔊 音量 ${session.volume}`,
+    min_values: 1,
+    max_values: 1,
+    options,
+  };
+}
+
+/** 解析音量選單的值。 */
+export function parseVolumeValue(value: string): number | null {
+  const n = Number.parseInt(value, 10);
+  if (!Number.isInteger(n) || n < VOLUME_MIN || n > VOLUME_MAX) return null;
+  return n;
 }
 
 /** 佇列清單底下的「跳到這一首」下拉選單。佇列空的話回空陣列。 */
