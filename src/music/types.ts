@@ -30,8 +30,8 @@ export type LoopMode = 'off' | 'one' | 'all';
 
 export const VOLUME_MIN = 0;
 export const VOLUME_MAX = 200;
-/** 2026-10-31 使用者反映 100 太大聲,預設改 50。 */
-export const VOLUME_DEFAULT = 50;
+/** 2026-10-31 使用者兩次調降:100 太大聲改 50,再改 5。 */
+export const VOLUME_DEFAULT = 5;
 /** 2026-10-31 使用者要求下拉每 5% 一格;+/- 指令也跟著用這個。 */
 export const VOLUME_STEP = 5;
 
