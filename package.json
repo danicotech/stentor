@@ -59,6 +59,9 @@
     "@bufbuild/protobuf": "^2.14.1",
     "@connectrpc/connect": "^2.1.2",
     "@connectrpc/connect-node": "^2.1.2",
+    "@discordjs/opus": "^0.10.0",
+    "@discordjs/voice": "^0.19.2",
+    "@napi-rs/canvas": "^0.1.100",
     "discord.js": "^14.27.0"
   }
 }

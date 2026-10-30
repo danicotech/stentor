@@ -16,6 +16,7 @@ import type { ActivityBackend } from '../activity/backend.ts';
 import type { Config } from '../config/env.ts';
 import type { RouteRegistry } from '../routing/registry.ts';
 import type { Logger } from '../shared/log.ts';
+import { musicCommands } from '../music/commands.ts';
 import { platformCommands } from './definitions.ts';
 
 export interface CollectResult {
@@ -32,7 +33,11 @@ export async function collectCommands(
   activity: Pick<ActivityBackend, 'describeCommands'>,
   log: Logger,
 ): Promise<CollectResult> {
-  const commands: RESTPostAPIApplicationCommandsJSONBody[] = [...platformCommands()];
+  // 音樂指令不在路由表裡(gateway 直接攔),但一樣要註冊到 Discord。
+  const commands: RESTPostAPIApplicationCommandsJSONBody[] = [
+    ...platformCommands(),
+    ...musicCommands(),
+  ];
   const problems: string[] = [];
 
   for (const route of registry.activityRoutes()) {

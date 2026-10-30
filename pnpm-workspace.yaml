@@ -1,0 +1,6 @@
+# pnpm 11 的建置核准清單(.npmrc 的 only-built-dependencies 已不再被讀)。
+#   @bufbuild/buf   postinstall 只是把對應平台的執行檔連好
+#   @discordjs/opus install 時用 node-pre-gyp 下載 opus 的預編譯二進位(這台沒有 gcc,編不了)
+allowBuilds:
+  '@bufbuild/buf': true
+  '@discordjs/opus': true

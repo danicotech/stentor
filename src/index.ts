@@ -20,6 +20,10 @@ import { MessageRecorder } from './activitylog/messages.ts';
 import { AnnouncementDispatcher } from './consumers/announcements.ts';
 import { AnnouncementPuller } from './consumers/puller.ts';
 import { collectCommands, registerCommands } from './commands/register.ts';
+import { YtDlp } from './music/ytdlp.ts';
+import { MusicManager } from './music/manager.ts';
+import { MusicCommands } from './music/commands.ts';
+import { MusicPanel } from './music/panel.ts';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -60,7 +64,23 @@ async function main(): Promise<void> {
     contentEnabled: config.messageContentIntent,
   });
 
-  const gateway = createGateway({ config, dispatcher, voice, messages, log });
+  // 音樂:佇列與語音連線住在這個 process 裡(notes/2026-10-31 grill Q1 的刻意例外)。
+  const musicManager = new MusicManager({
+    ytdlp: new YtDlp({ ytDlpPath: config.ytDlpPath, ffmpegPath: config.ffmpegPath, log }),
+    idleLeaveMs: config.musicIdleLeaveMs,
+    log,
+  });
+  const musicCommands = new MusicCommands({ manager: musicManager, log });
+
+  const gateway = createGateway({
+    config,
+    dispatcher,
+    voice,
+    messages,
+    music: { commands: musicCommands, manager: musicManager },
+    log,
+  });
+  new MusicPanel({ client: gateway.client, manager: musicManager, log });
 
   const announcements = new AnnouncementDispatcher({
     publisher: gateway.publisher,
@@ -107,6 +127,7 @@ async function main(): Promise<void> {
     log.info('收到關機訊號', { signal });
     clearInterval(flushTimer);
     puller.stop();
+    musicManager.destroyAll();
     void messages
       .flush()
       .catch(() => undefined)

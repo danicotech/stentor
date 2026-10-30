@@ -29,6 +29,7 @@ export default {
         'routing',
         'render',
         'consumers',
+        'music',
         'config',
         'docs',
         'lint',

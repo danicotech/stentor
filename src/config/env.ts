@@ -39,6 +39,14 @@ export interface Config {
   readonly messageBatchSize: number;
   /** 呼叫後端的逾時。Discord 的互動只有 3 秒。 */
   readonly backendTimeoutMs: number;
+  /**
+   * 音樂播放的外部工具。預設靠 PATH 找;Windows 用 winget 裝完後新 process
+   * 不一定看得到更新後的 PATH,所以可以給絕對路徑。
+   */
+  readonly ffmpegPath: string;
+  readonly ytDlpPath: string;
+  /** 佇列空或語音頻道沒人多久後離開(grill Q7:5 分鐘)。 */
+  readonly musicIdleLeaveMs: number;
 }
 
 export class ConfigError extends Error {
@@ -121,6 +129,9 @@ export function loadConfig(env: Env = process.env): Config {
     messageFlushMs: integer(env, 'MESSAGE_FLUSH_MS', 5000),
     messageBatchSize: integer(env, 'MESSAGE_BATCH_SIZE', 25),
     backendTimeoutMs: integer(env, 'BACKEND_TIMEOUT_MS', 8000),
+    ffmpegPath: optional(env, 'FFMPEG_PATH', 'ffmpeg'),
+    ytDlpPath: optional(env, 'YTDLP_PATH', 'yt-dlp'),
+    musicIdleLeaveMs: integer(env, 'MUSIC_IDLE_LEAVE_MS', 5 * 60 * 1000),
   };
 }
 
@@ -139,5 +150,8 @@ export function redact(config: Config): Record<string, unknown> {
     messageFlushMs: config.messageFlushMs,
     messageBatchSize: config.messageBatchSize,
     backendTimeoutMs: config.backendTimeoutMs,
+    ffmpegPath: config.ffmpegPath,
+    ytDlpPath: config.ytDlpPath,
+    musicIdleLeaveMs: config.musicIdleLeaveMs,
   };
 }

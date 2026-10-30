@@ -26,6 +26,8 @@ import type { ChannelPublisher } from '../consumers/announcements.ts';
 import type { MessagePayload } from '../render/view.ts';
 import { toDiscordMessage } from '../render/view.ts';
 import type { Logger } from '../shared/log.ts';
+import type { MusicCommands } from '../music/commands.ts';
+import type { MusicManager } from '../music/manager.ts';
 import { DiscordResponder, fromCommand, fromComponent, fromModal } from './adapter.ts';
 import type { Dispatcher } from './dispatcher.ts';
 
@@ -55,6 +57,11 @@ export interface GatewayDeps {
   readonly dispatcher: Dispatcher;
   readonly voice: VoiceRecorder;
   readonly messages: MessageRecorder;
+  /**
+   * 音樂模組在路由表之前被攔下:它需要 discord.js 的語音物件,
+   * 走不了「互動抽象 → RenderResult」那條路(music/commands.ts 開頭有說明)。
+   */
+  readonly music: { readonly commands: MusicCommands; readonly manager: MusicManager };
   readonly log: Logger;
 }
 
@@ -77,7 +84,7 @@ function snapshot(state: VoiceState, peerCount: number): VoiceStateSnapshot {
 }
 
 export function createGateway(deps: GatewayDeps): Gateway {
-  const { config, dispatcher, voice, messages, log } = deps;
+  const { config, dispatcher, voice, messages, music, log } = deps;
 
   const client = new DiscordJsClient({
     intents: intentsFor(config),
@@ -100,10 +107,18 @@ export function createGateway(deps: GatewayDeps): Gateway {
   async function handleInteraction(interaction: Interaction): Promise<void> {
     try {
       if (interaction.isChatInputCommand()) {
+        if (music.commands.handles(interaction.commandName)) {
+          await music.commands.handleSlash(interaction);
+          return;
+        }
         await dispatcher.dispatch(fromCommand(interaction), new DiscordResponder(interaction));
         return;
       }
       if (interaction.isMessageComponent()) {
+        if (music.commands.handlesComponent(interaction.customId)) {
+          await music.commands.handleComponent(interaction);
+          return;
+        }
         await dispatcher.dispatch(fromComponent(interaction), new DiscordResponder(interaction));
         return;
       }
@@ -121,6 +136,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
   }
 
   client.on(Events.VoiceStateUpdate, (before: VoiceState, after: VoiceState) => {
+    music.manager.onVoiceStateUpdate(after.guild);
     const peers = after.channel?.members.size ?? before.channel?.members.size ?? 0;
     void voice
       .onVoiceStateUpdate(snapshot(before, peers), snapshot(after, peers))
@@ -131,6 +147,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   client.on(Events.MessageCreate, (message: Message) => {
     if (message.author.bot || !message.guildId) return;
+    void music.commands
+      .handlePrefix(message)
+      .catch((err: unknown) => log.error('前綴指令處理失敗', { error: String(err) }));
     void messages
       .record({
         guildId: message.guildId,
