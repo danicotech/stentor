@@ -347,7 +347,12 @@ export class PlaylistCommands {
           return;
       }
     } catch (err) {
-      await ctx.reply(this.#explain(err), { ephemeral: true });
+      await this.#report(
+        err,
+        ctx.member,
+        (embed, components) => ctx.reply(embed, { ephemeral: true, components }),
+        ctx.ephemeralCapable,
+      );
     }
   }
 
@@ -367,7 +372,13 @@ export class PlaylistCommands {
     try {
       playlists = (await this.#client.listPlaylists({}, this.#opts(interaction.member))).playlists;
     } catch (err) {
-      await interaction.reply({ embeds: [this.#explain(err)], flags: MessageFlags.Ephemeral });
+      await this.#report(
+        err,
+        interaction.member,
+        (embed, components) =>
+          interaction.reply({ embeds: [embed], components, flags: MessageFlags.Ephemeral }),
+        true,
+      );
       return;
     }
     const options = playlists.slice(0, LIMITS.selectOptions - 1).map((p) => ({
@@ -459,12 +470,18 @@ export class PlaylistCommands {
           });
       }
     } catch (err) {
-      const embed = this.#explain(err);
-      if (interaction.deferred || interaction.replied) {
-        await interaction.editReply({ embeds: [embed], components: [] }).catch(() => undefined);
-      } else {
-        await interaction.update({ embeds: [embed], components: [] }).catch(() => undefined);
-      }
+      await this.#report(
+        err,
+        member,
+        async (embed, components) => {
+          if (interaction.deferred || interaction.replied) {
+            await interaction.editReply({ embeds: [embed], components }).catch(() => undefined);
+          } else {
+            await interaction.update({ embeds: [embed], components }).catch(() => undefined);
+          }
+        },
+        true,
+      );
     }
   }
 
@@ -604,14 +621,52 @@ export class PlaylistCommands {
     };
   }
 
-  /** hestia 的錯誤 → 使用者看得懂的一句話。 */
+  /** 綁定指引:embed + 「前往登入頁」連結按鈕(Discord OAuth2,網頁端完成)。 */
+  #bindPayload(): { embeds: APIEmbed[]; components: Rows } {
+    const rendered = renderView(
+      bindGuidanceView(this.#webBaseUrl, '歌單跟著平台帳號走,要先綁定'),
+    ).payload;
+    return { embeds: [...rendered.embeds], components: [...rendered.components] };
+  }
+
+  /**
+   * 把錯誤回給使用者。沒綁定的情況特別處理(2026-10-31 使用者要求:別人看不到):
+   *   - 回覆能只給本人看(slash、按鈕)→ 直接回完整指引(含登入按鈕)
+   *   - 做不到(`!` 前綴指令)→ 私訊完整指引,頻道只留一句;私訊關閉時才整份公開回
+   */
+  async #report(
+    err: unknown,
+    member: GuildMember,
+    reply: (embed: APIEmbed, components: Rows) => Promise<unknown>,
+    ephemeralCapable: boolean,
+  ): Promise<void> {
+    if (err instanceof ConnectError && isActorNotLinked(err)) {
+      const payload = this.#bindPayload();
+      if (ephemeralCapable) {
+        await reply(payload.embeds[0] as APIEmbed, payload.components);
+        return;
+      }
+      try {
+        await member.send(payload);
+        await reply(
+          infoEmbed(
+            `📩 ${member.displayName},綁定方式已私訊給你:用瀏覽器開連結、Discord 登入(OAuth2)就完成了,之後再下一次指令。`,
+          ),
+          [],
+        );
+      } catch {
+        // 私訊關閉:指引本來就不是秘密,直接回在這裡
+        await reply(payload.embeds[0] as APIEmbed, payload.components);
+      }
+      return;
+    }
+    await reply(this.#explain(err), []);
+  }
+
+  /** hestia 的錯誤 → 使用者看得懂的一句話(沒綁定的情況在 #report 處理)。 */
   #explain(err: unknown): APIEmbed {
     if (err instanceof MusicError || err instanceof YtDlpError) return errorEmbed(err.message);
     if (err instanceof ConnectError) {
-      if (isActorNotLinked(err)) {
-        return renderView(bindGuidanceView(this.#webBaseUrl, '歌單跟著平台帳號走,要先綁定')).payload
-          .embeds[0] as APIEmbed;
-      }
       switch (err.code) {
         case Code.NotFound:
           return errorEmbed('沒有這個歌單(或它不是你的)。');

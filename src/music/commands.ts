@@ -207,6 +207,8 @@ interface ReplyOptions {
 export interface CommandContext {
   readonly member: GuildMember;
   readonly channelId: string;
+  /** slash 的回覆可以只有本人看得到;`!` 前綴指令的回覆是一般訊息,做不到。 */
+  readonly ephemeralCapable: boolean;
   /** 會花超過 3 秒的指令先叫這個卡位。 */
   defer(): Promise<void>;
   reply(embed: APIEmbed, options?: ReplyOptions): Promise<void>;
@@ -289,6 +291,7 @@ export class MusicCommands {
     const ctx: CommandContext = {
       member,
       channelId: interaction.channelId,
+      ephemeralCapable: true,
       async defer() {
         if (!interaction.deferred && !interaction.replied) await interaction.deferReply();
       },
@@ -337,6 +340,7 @@ export class MusicCommands {
     const ctx: CommandContext = {
       member,
       channelId: message.channelId,
+      ephemeralCapable: false,
       async defer() {
         if ('sendTyping' in message.channel) await message.channel.sendTyping();
       },
