@@ -31,7 +31,7 @@ import {
 } from './components.ts';
 import { COLOR, errorEmbed, infoEmbed, loopLabel, queueEmbed, queuedEmbed } from './embeds.ts';
 import { MusicError, type MusicManager } from './manager.ts';
-import { panelPayload } from './panel.ts';
+import { noticePayload, panelPayload, type PanelPayload } from './panel.ts';
 import { PLAYLIST_COMMAND, type PlaylistCommands } from './playlists.ts';
 import type { GuildSession } from './session.ts';
 import { VOLUME_MAX, VOLUME_MIN, VOLUME_STEP, type LoopMode, type Requester } from './types.ts';
@@ -203,6 +203,8 @@ export interface CommandContext {
   /** 會花超過 3 秒的指令先叫這個卡位。 */
   defer(): Promise<void>;
   reply(embed: APIEmbed, options?: ReplyOptions): Promise<void>;
+  /** 整則 Components V2 訊息(面板)。 */
+  send(payload: PanelPayload, options?: { readonly ephemeral?: boolean }): Promise<void>;
 }
 
 /** 一次控制操作的結果:給使用者看的一句話,以及它該不該只有自己看得到。 */
@@ -294,6 +296,18 @@ export class MusicCommands {
           ...(options?.ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
         });
       },
+      async send(payload, options) {
+        if (interaction.deferred || interaction.replied) {
+          await interaction.editReply({ ...payload, attachments: [] });
+          return;
+        }
+        await interaction.reply({
+          ...payload,
+          flags: options?.ephemeral
+            ? MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral
+            : MessageFlags.IsComponentsV2,
+        });
+      },
     };
 
     await this.#execute(ctx, name, args);
@@ -324,6 +338,9 @@ export class MusicCommands {
           allowedMentions: { repliedUser: false },
         });
       },
+      async send(payload) {
+        await message.reply({ ...payload, allowedMentions: { repliedUser: false } });
+      },
     };
 
     await this.#execute(ctx, name, rest);
@@ -349,13 +366,12 @@ export class MusicCommands {
     }
     if (!session) {
       // 舊面板:把按鈕拿掉,免得一直有人按。
-      const notice = infoEmbed('這一輪播放已經結束了,再點一次歌就會有新的面板。');
+      const notice = '這一輪播放已經結束了,再點一次歌就會有新的面板。';
       try {
-        await interaction.update({ components: [] });
-        await interaction.followUp({ embeds: [notice], flags: MessageFlags.Ephemeral });
+        await interaction.update({ ...noticePayload(`👋 ${notice}`), attachments: [] });
       } catch {
         await interaction
-          .reply({ embeds: [notice], flags: MessageFlags.Ephemeral })
+          .reply({ embeds: [infoEmbed(notice)], flags: MessageFlags.Ephemeral })
           .catch(() => undefined);
       }
       return;
@@ -579,10 +595,7 @@ export class MusicCommands {
       this.#manager.cardStyleOf(session.guildId),
       this.#log,
     );
-    await ctx.reply(payload.embeds[0] as APIEmbed, {
-      components: payload.components,
-      files: payload.files,
-    });
+    await ctx.send(payload);
   }
 
   async #queue(ctx: CommandContext): Promise<void> {

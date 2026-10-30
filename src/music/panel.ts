@@ -3,11 +3,25 @@
 // 規則(grill Q8):同一個 session 只有一則面板,換歌、暫停、音量全部就地編輯;
 // session 結束後把面板改成「已結束」並拿掉按鈕,下一個 session 再貼新的。
 //
+// 2026-10-31 起用 Discord 的 Components V2(容器 + MediaGallery + 文字區塊):
+// embed 裡的圖片會被縮到約 500px 寬,卡片看起來太小;MediaGallery 以接近訊息
+// 全寬顯示,而且文字與按鈕都在同一個容器裡。一旦用了 V2 這則訊息就不能再放
+// embed,所以結束訊息也用 V2 的文字區塊。
+//
 // 這支檔案訂閱 manager 的事件,是音樂模組裡唯一會主動往頻道發訊息的地方。
-// 按鈕按下去的即時更新則由 commands.ts 透過 interaction.update 做,
+// 按鈕按下去的即時更新則由 commands.ts 透過 interaction.editReply 做,
 // 兩邊都用這裡的 panelPayload(),所以長相只有一份。
 
-import { AttachmentBuilder, type APIEmbed, type Client } from 'discord.js';
+import {
+  AttachmentBuilder,
+  ComponentType,
+  MessageFlags,
+  SeparatorSpacingSize,
+  type APIContainerComponent,
+  type APIEmbed,
+  type APIMessageTopLevelComponent,
+  type Client,
+} from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
 import { CARD_FILENAME, renderCard, type CardStyle } from './card.ts';
@@ -24,7 +38,7 @@ export interface PanelDeps {
 
 /** 連續的 change 事件(例如連按音量)合併成一次編輯,免得撞 Discord 的 rate limit。 */
 const EDIT_DEBOUNCE_MS = 400;
-/** 播放中每隔這麼久重畫一次,讓進度條會動。Discord 對同一則訊息的編輯約 5 次 / 5 秒,綽綽有餘。 */
+/** 播放中每隔這麼久重畫一次,讓進度條與卡片會動。Discord 對同一則訊息的編輯約 5 次 / 5 秒,綽綽有餘。 */
 const PROGRESS_TICK_MS = 20_000;
 
 const END_TEXT: Record<EndReason, string> = {
@@ -45,89 +59,84 @@ export function progressBar(elapsedMs: number, totalMs: number): string {
   return `${bar}\n\`${formatDuration(elapsedMs)} / ${formatDuration(totalMs)}\``;
 }
 
-/**
- * 面板的 embed。有卡片時文字只留卡片上沒有的(接下來、誰按了什麼),
- * 沒卡片(畫圖失敗)時退回純文字版,進度條、音量都寫在 embed 裡。
- */
-export function nowPlayingEmbed(session: GuildSession, withCard = false): APIEmbed {
-  const track = session.current;
-  if (!track) {
-    return {
-      color: COLOR.neutral,
-      title: '沒有在播的歌',
-      description: `用 \`/play\` 或 \`!p 關鍵字\` 點歌。`,
-      ...(session.lastAction ? { footer: { text: session.lastAction } } : {}),
-    };
-  }
-  const next = session.queue[0];
-  if (withCard) {
-    return {
-      color: session.paused ? COLOR.paused : COLOR.playing,
-      author: {
-        name: `${track.requestedBy.name} 點的歌`,
-        icon_url: track.requestedBy.avatarUrl,
-      },
-      title: (session.paused ? '⏸ ' : '▶ ') + track.title,
-      url: track.url,
-      image: { url: `attachment://${CARD_FILENAME}` },
-      fields: [
-        { name: '音量', value: String(session.volume), inline: true },
-        { name: '循環', value: loopLabel(session.loop), inline: true },
-        { name: '佇列', value: `${session.queue.length} 首`, inline: true },
-        {
-          name: `接下來(${session.queue.length} 首)`,
-          value: next ? `${trackLink(next)} · ${next.requestedBy.name}` : '佇列是空的',
-          inline: false,
-        },
-      ],
-      ...(session.lastAction ? { footer: { text: session.lastAction } } : {}),
-    };
-  }
-  const description = [
-    track.uploader ? `**${track.uploader}**` : null,
-    progressBar(session.elapsedMs, track.durationMs),
-  ]
-    .filter(Boolean)
-    .join('\n');
-  return {
-    color: session.paused ? COLOR.paused : COLOR.playing,
-    author: {
-      name: `${track.requestedBy.name} 點的歌`,
-      icon_url: track.requestedBy.avatarUrl,
-    },
-    title: (session.paused ? '⏸ ' : '▶ ') + track.title,
-    url: track.url,
-    description,
-    thumbnail: { url: track.thumbnailUrl },
-    fields: [
-      { name: '音量', value: String(session.volume), inline: true },
-      { name: '循環', value: loopLabel(session.loop), inline: true },
-      { name: '佇列', value: `${session.queue.length} 首`, inline: true },
-      {
-        name: '接下來',
-        value: next ? `${trackLink(next)} · ${next.requestedBy.name}` : '佇列是空的',
-        inline: false,
-      },
-    ],
-    ...(session.lastAction ? { footer: { text: session.lastAction } } : {}),
-  };
-}
-
 export interface PanelPayload {
-  readonly embeds: APIEmbed[];
-  readonly components: ReturnType<typeof panelComponents>;
+  readonly flags: MessageFlags.IsComponentsV2;
+  readonly components: APIMessageTopLevelComponent[];
   readonly files: AttachmentBuilder[];
 }
 
-/** 畫卡片要抓封面與頭像,所以是 async;畫不出來就退回純文字 embed。 */
+function text(content: string) {
+  return { type: ComponentType.TextDisplay as const, content };
+}
+
+function container(
+  accent: number,
+  components: APIContainerComponent['components'],
+): APIMessageTopLevelComponent {
+  return { type: ComponentType.Container, accent_color: accent, components };
+}
+
+/** 純文字的面板(結束、舊面板):一個容器、一段字、沒有按鈕。 */
+export function noticePayload(content: string, accent: number = COLOR.neutral): PanelPayload {
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container(accent, [text(content)])],
+    files: [],
+  };
+}
+
+/**
+ * 面板本體。畫卡片要抓封面與頭像,所以是 async;畫不出來就退回純文字(進度條寫在字裡)。
+ */
 export async function panelPayload(
   session: GuildSession,
   style: CardStyle,
   log?: Logger,
 ): Promise<PanelPayload> {
-  const components = panelComponents(session);
   const track = session.current;
-  if (!track) return { embeds: [nowPlayingEmbed(session)], components, files: [] };
+  const rows = panelComponents(session);
+  const footer = session.lastAction ? [text(`-# ${session.lastAction}`)] : [];
+
+  if (!track) {
+    return {
+      flags: MessageFlags.IsComponentsV2,
+      components: [
+        container(COLOR.neutral, [
+          text('### 沒有在播的歌\n用 `/play` 或 `!p 關鍵字` 點歌。'),
+          ...footer,
+          { type: ComponentType.Separator, divider: true, spacing: SeparatorSpacingSize.Small },
+          ...rows,
+        ]),
+      ],
+      files: [],
+    };
+  }
+
+  const accent = session.paused ? COLOR.paused : COLOR.playing;
+  const next = session.queue[0];
+  const header = text(
+    [
+      `### ${session.paused ? '⏸' : '▶'} ${trackLink(track)}`,
+      track.uploader ? `**${track.uploader}**` : null,
+      `-# ${track.requestedBy.name} 點的歌`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+  const status = text(
+    [
+      `**音量** ${session.volume} · **循環** ${loopLabel(session.loop)} · **佇列** ${session.queue.length} 首`,
+      `**接下來** ${next ? `${trackLink(next)} · ${next.requestedBy.name}` : '佇列是空的'}`,
+    ].join('\n'),
+  );
+  const separator = {
+    type: ComponentType.Separator as const,
+    divider: true,
+    spacing: SeparatorSpacingSize.Small,
+  };
+
+  let files: AttachmentBuilder[] = [];
+  let media: APIContainerComponent['components'];
   try {
     const image = await renderCard(
       style,
@@ -141,17 +150,25 @@ export async function panelPayload(
       },
       log,
     );
-    return {
-      embeds: [nowPlayingEmbed(session, true)],
-      components,
-      files: [new AttachmentBuilder(image, { name: CARD_FILENAME })],
-    };
+    files = [new AttachmentBuilder(image, { name: CARD_FILENAME })];
+    media = [
+      {
+        type: ComponentType.MediaGallery,
+        items: [{ media: { url: `attachment://${CARD_FILENAME}` } }],
+      },
+    ];
   } catch (err) {
     log?.warn('卡片畫不出來,退回文字面板', {
       error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
     });
-    return { embeds: [nowPlayingEmbed(session)], components, files: [] };
+    media = [text(progressBar(session.elapsedMs, track.durationMs))];
   }
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container(accent, [header, ...media, status, ...footer, separator, ...rows])],
+    files,
+  };
 }
 
 export class MusicPanel {
@@ -232,16 +249,12 @@ export class MusicPanel {
   async #finish(session: GuildSession, reason: EndReason): Promise<void> {
     const channel = await this.#textChannel(session);
     if (!channel) return;
-    const embed: APIEmbed = { color: COLOR.neutral, description: `👋 ${END_TEXT[reason]}` };
+    const payload = noticePayload(`👋 ${END_TEXT[reason]}`);
     try {
       if (session.panelMessageId) {
-        await channel.messages.edit(session.panelMessageId, {
-          embeds: [embed],
-          components: [],
-          attachments: [],
-        });
+        await channel.messages.edit(session.panelMessageId, { ...payload, attachments: [] });
       } else if (reason !== 'shutdown') {
-        await channel.send({ embeds: [embed] });
+        await channel.send(payload);
       }
     } catch (err) {
       this.#log.debug('結束訊息沒送出', { error: describe(err) });
