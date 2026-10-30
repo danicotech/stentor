@@ -73,9 +73,10 @@ export function queuedEmbed(
 
 /**
  * 佇列一頁幾首(2026-10-31 使用者要求一頁盡量多、一行一首)。
- * 一行約 80 字(標題截 48 字、不放連結),40 行落在 embed 4096 字的上限內。
+ * 每行帶 YouTube 超連結(2026-10-31 使用者要求),連結本身吃掉約 45 字,
+ * 所以一行約 120 字、30 行落在 embed 4096 字的上限內。
  */
-export const QUEUE_PAGE_SIZE = 40;
+export const QUEUE_PAGE_SIZE = 30;
 
 export function queuePageCount(session: GuildSession): number {
   return Math.max(1, Math.ceil(session.queue.length / QUEUE_PAGE_SIZE));
@@ -103,7 +104,7 @@ export function queueEmbed(session: GuildSession, page = 1): APIEmbed {
     const width = String(session.queue.length).length;
     shown.forEach((t, i) => {
       lines.push(
-        `\`${String(start + i + 1).padStart(width, ' ')}\` ${shortTitle(t.title)} · ${formatDuration(t.durationMs)} · ${t.requestedBy.name}`,
+        `\`${String(start + i + 1).padStart(width, ' ')}\` [${safeTitle(shortTitle(t.title))}](${t.url}) · ${formatDuration(t.durationMs)} · ${t.requestedBy.name}`,
       );
     });
   }
