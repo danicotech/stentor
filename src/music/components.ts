@@ -32,7 +32,8 @@ export type ButtonAction =
   | 'loop'
   | 'queue'
   | 'clear'
-  | 'save';
+  | 'save'
+  | 'mylist';
 
 const BUTTON_ACTIONS: ReadonlySet<string> = new Set<ButtonAction>([
   'prev',
@@ -47,6 +48,7 @@ const BUTTON_ACTIONS: ReadonlySet<string> = new Set<ButtonAction>([
   'queue',
   'clear',
   'save',
+  'mylist',
 ]);
 
 export interface PlaylistComponent {
@@ -148,6 +150,8 @@ export function panelComponents(session: GuildSession): Row[] {
       button('queue', '📋', '歌曲清單', ButtonStyle.Secondary),
       button('clear', '🧹', '清空歌單', ButtonStyle.Secondary, session.queue.length === 0),
       button('save', '❤️', '存歌單', ButtonStyle.Secondary, !playing),
+      // 歌單(收藏)與佇列(現在排著的)是兩回事:這顆是歌單的入口,選一個排進佇列
+      button('mylist', '📂', '我的歌單', ButtonStyle.Secondary),
     ]),
   ];
 }

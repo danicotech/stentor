@@ -438,6 +438,11 @@ export class MusicCommands {
       await this.#playlists.handleSave(interaction, session);
       return;
     }
+    if (action === 'mylist') {
+      if (!interaction.isButton()) return;
+      await this.#playlists.handleMyList(interaction);
+      return;
+    }
 
     if (!this.#manager.canControl(session, member)) {
       await interaction.reply({
@@ -850,7 +855,7 @@ export function helpEmbed(): APIEmbed {
     ['help', '這張表'],
     [
       'playlist',
-      '個人歌單:`!pl`、`!pl create 名稱`、`!pl add 名稱`、`!pl import 名稱 清單網址`、`!pl play 名稱`、`!pl clear`',
+      '個人歌單(與佇列是兩回事):`!pl`、`!pl create 名稱`、`!pl add 名稱`、`!pl import 名稱 清單網址`、`!pl play 名稱`、`!pl clear`',
     ],
   ];
   return {

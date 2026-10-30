@@ -358,6 +358,58 @@ export class PlaylistCommands {
 
   // ── 面板 ❤️ ───────────────────────────────────────────────────────────
 
+  /**
+   * 按 📂 我的歌單:只有自己看得到的歌單總覽 + 下拉「選一個排進佇列」。
+   * 歌單是收藏,佇列是現在排著要播的;這裡把前者倒進後者,歌單本身不動。
+   */
+  async handleMyList(interaction: ButtonInteraction<'cached'>): Promise<void> {
+    const member = interaction.member;
+    let playlists: MusicPlaylist[];
+    try {
+      playlists = (await this.#client.listPlaylists({}, this.#opts(member))).playlists;
+    } catch (err) {
+      await this.#report(
+        err,
+        member,
+        (embed, components) =>
+          interaction.reply({ embeds: [embed], components, flags: MessageFlags.Ephemeral }),
+        true,
+      );
+      return;
+    }
+    const embed = await this.#listEmbed(member);
+    if (playlists.length === 0) {
+      await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+    await interaction.reply({
+      embeds: [embed],
+      components: [
+        {
+          type: ComponentType.ActionRow,
+          components: [
+            {
+              type: ComponentType.StringSelect,
+              custom_id: `${COMPONENT_PREFIX}pl:play`,
+              placeholder: '選一個歌單,整個排進佇列…',
+              min_values: 1,
+              max_values: 1,
+              options: playlists.slice(0, LIMITS.selectOptions).map((p) => ({
+                value: p.publicId,
+                label: clamp(p.name, LIMITS.selectOptionLabel),
+                description: clamp(
+                  `${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
+                  LIMITS.selectOptionDescription,
+                ),
+              })),
+            },
+          ],
+        },
+      ],
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
   /** 按 ❤️:回一個只有自己看得到的下拉,選要存進哪個歌單。 */
   async handleSave(interaction: ButtonInteraction<'cached'>, session: GuildSession): Promise<void> {
     const track = session.current;
@@ -456,6 +508,44 @@ export class PlaylistCommands {
           }
           await interaction.editReply({
             embeds: [infoEmbed(`🧹 已刪掉 ${res.playlists.length} 個歌單。`)],
+            components: [],
+          });
+          return;
+        }
+        case 'play': {
+          if (!interaction.isStringSelectMenu()) return;
+          const voiceChannel = member.voice.channel;
+          if (!voiceChannel) {
+            await interaction.update({
+              embeds: [errorEmbed('先進一個語音頻道,我再把歌單排進去播。')],
+              components: [],
+            });
+            return;
+          }
+          await interaction.deferUpdate();
+          const playlist = await this.#findById(member, interaction.values[0] ?? '');
+          const res = await this.#client.listTracks(
+            { playlistPublicId: playlist.publicId },
+            this.#opts(member),
+          );
+          if (res.tracks.length === 0) {
+            await interaction.editReply({
+              embeds: [infoEmbed(`「${playlist.name}」是空的。`)],
+              components: [],
+            });
+            return;
+          }
+          const requester = {
+            id: member.id,
+            name: member.displayName,
+            avatarUrl: member.displayAvatarURL({ extension: 'png', size: 128 }),
+          };
+          const outcome = await this.#manager.enqueueResolved(
+            { guild: member.guild, voiceChannel, textChannelId: interaction.channelId, requester },
+            res.tracks.map((t) => toTrack(t, requester)),
+          );
+          await interaction.editReply({
+            embeds: [queuedEmbed(outcome.tracks, outcome.position, playlist.name)],
             components: [],
           });
           return;
