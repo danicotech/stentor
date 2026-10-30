@@ -11,7 +11,7 @@ import type { Image } from '@napi-rs/canvas';
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
-  drawCoverRounded,
+  drawCoverArt,
   drawLabel,
   drawPills,
   drawProgress,
@@ -20,7 +20,6 @@ import {
   drawTitleBlock,
   PALETTE,
   rgba,
-  roundRect,
   seededRandom,
   stateLabel,
   type CardInput,
@@ -246,18 +245,7 @@ function drawContent(
     readonly pillFg: string;
   },
 ): void {
-  ctx.save();
-  ctx.shadowColor = rgba(colors.accent, 0.65);
-  ctx.shadowBlur = 44;
-  roundRect(ctx, 70, 62, 296, 296, 26);
-  ctx.fillStyle = PALETTE.sky900;
-  ctx.fill();
-  ctx.restore();
-  drawCoverRounded(ctx, cover, 70, 62, 296, 296, 26);
-  roundRect(ctx, 70, 62, 296, 296, 26);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = rgba(colors.accent, 0.85);
-  ctx.stroke();
+  drawCoverArt(ctx, cover, { x: 70, y: 62, size: 296 }, colors.accent, input.track.id);
 
   const tx = 430;
   const tw = 710;

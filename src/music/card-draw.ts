@@ -4,7 +4,7 @@
 // 兩組色票:plum / amber 是視覺規範的 token(theatron tokens.md),
 // sky 系是 2026-10-31 使用者為卡片指定的星空極光配色(淡藍綠主色、深靛藍底)。
 
-import type { Image, SKRSContext2D } from '@napi-rs/canvas';
+import { createCanvas, type Canvas, type Image, type SKRSContext2D } from '@napi-rs/canvas';
 
 import { formatDuration } from './embeds.ts';
 import type { LoopMode, Track } from './types.ts';
@@ -518,4 +518,266 @@ export function barcodeWidths(seed: string, count = 46): number[] {
   const widths: number[] = [];
   for (let i = 0; i < count; i += 1) widths.push(1 + Math.floor(rand() * 4));
   return widths;
+}
+
+// ── 封面呈現變體 ─────────────────────────────────────────────────────────
+//
+// 2026-10-31 使用者要求:左邊的封面不要每次都是同一種方框,要隨機換、而且要融入背景。
+// 參考網路上音樂卡常見的做法:羽化融入背景(Spotify Canvas 那種)、拍貼機三連拍、
+// 圓形唱片、傾斜立體卡、CD 光碟。由曲目 id 決定用哪一種,同一首重畫不會跳。
+
+export const COVER_VARIANTS = [
+  'rounded',
+  'feather',
+  'photobooth',
+  'circle',
+  'tilted',
+  'disc',
+] as const;
+export type CoverVariant = (typeof COVER_VARIANTS)[number];
+
+export function coverVariantFor(seed: string): CoverVariant {
+  const rand = seededRandom(`${seed}:cover`);
+  return COVER_VARIANTS[Math.floor(rand() * COVER_VARIANTS.length)] as CoverVariant;
+}
+
+export interface CoverBox {
+  readonly x: number;
+  readonly y: number;
+  readonly size: number;
+}
+
+/** 封面的來源圖;沒有就畫佔位。 */
+function coverSource(cover: Image | null, size: number): Image | Canvas {
+  if (cover) return cover;
+  const c = createCanvas(size, size);
+  drawPlaceholder(c.getContext('2d'), 0, 0, size, size);
+  return c;
+}
+
+/** 羽化:封面邊緣以徑向漸層淡出,看起來像從背景浮出來,沒有邊框。 */
+function drawFeathered(ctx: Ctx, cover: Image | null, box: CoverBox, accent: string): void {
+  const pad = 40;
+  const size = box.size + pad * 2;
+  const off = createCanvas(size, size);
+  const octx = off.getContext('2d');
+  const src = coverSource(cover, box.size);
+  drawCover(octx, src as unknown as Image, pad, pad, box.size, box.size);
+  // 從中心 22% 開始淡、到 52% 完全透明:四角與邊都消失在背景裡
+  const mask = octx.createRadialGradient(
+    size / 2,
+    size / 2,
+    box.size * 0.22,
+    size / 2,
+    size / 2,
+    box.size * 0.52,
+  );
+  mask.addColorStop(0, 'rgba(0,0,0,1)');
+  mask.addColorStop(0.55, 'rgba(0,0,0,0.7)');
+  mask.addColorStop(1, 'rgba(0,0,0,0)');
+  octx.globalCompositeOperation = 'destination-in';
+  octx.fillStyle = mask;
+  octx.fillRect(0, 0, size, size);
+  ctx.save();
+  const glow = ctx.createRadialGradient(
+    box.x + box.size / 2,
+    box.y + box.size / 2,
+    box.size * 0.2,
+    box.x + box.size / 2,
+    box.y + box.size / 2,
+    box.size * 0.75,
+  );
+  glow.addColorStop(0, rgba(accent, 0.18));
+  glow.addColorStop(1, rgba(accent, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(box.x - pad, box.y - pad, size, size);
+  // @napi-rs/canvas 的型別只收 Image | SvgCanvas,但 drawImage 實際上也吃 Canvas
+  ctx.drawImage(off, box.x - pad, box.y - pad);
+  ctx.restore();
+}
+
+/** 拍貼機:一條直的相片條,三格同一張封面、不同色調,微微歪。 */
+function drawPhotobooth(ctx: Ctx, cover: Image | null, box: CoverBox, seed: string): void {
+  const stripW = box.size * 0.62;
+  const margin = 12;
+  const frameW = stripW - margin * 2;
+  const frameH = (box.size - margin * 4) / 3;
+  const x = box.x + (box.size - stripW) / 2;
+  const y = box.y;
+  const tilt = (seededRandom(`${seed}:tilt`)() - 0.5) * 0.12;
+  ctx.save();
+  ctx.translate(x + stripW / 2, y + box.size / 2);
+  ctx.rotate(tilt);
+  ctx.translate(-(x + stripW / 2), -(y + box.size / 2));
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 26;
+  ctx.shadowOffsetY = 10;
+  ctx.fillStyle = '#F7F4EE';
+  ctx.fillRect(x, y, stripW, box.size);
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  const filters = ['none', 'grayscale(1) contrast(1.1)', 'sepia(0.55) saturate(1.2)'];
+  for (let i = 0; i < 3; i += 1) {
+    const fy = y + margin + i * (frameH + margin);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x + margin, fy, frameW, frameH);
+    ctx.clip();
+    ctx.filter = filters[i] as string;
+    const src = coverSource(cover, box.size) as unknown as Image;
+    // 三格取同一張圖的不同區域,像連拍
+    const scale = Math.max(frameW / src.width, frameH / src.height) * 1.25;
+    const sw = frameW / scale;
+    const sh = frameH / scale;
+    const sx = (src.width - sw) * (0.2 + i * 0.3);
+    const sy = (src.height - sh) * 0.35;
+    ctx.drawImage(src, sx, sy, sw, sh, x + margin, fy, frameW, frameH);
+    ctx.filter = 'none';
+    ctx.restore();
+  }
+  ctx.fillStyle = '#9A948A';
+  ctx.font = `12px ${FONT_MONO}`;
+  ctx.letterSpacing = '2px';
+  ctx.fillText('PHOTO BOOTH', x + margin, y + box.size - 4);
+  ctx.letterSpacing = '0px';
+  ctx.restore();
+}
+
+/** 圓形:像唱片標籤,外圈一道細環。 */
+function drawCircleCover(ctx: Ctx, cover: Image | null, box: CoverBox, accent: string): void {
+  const r = box.size / 2;
+  const cx = box.x + r;
+  const cy = box.y + r;
+  ctx.save();
+  ctx.shadowColor = rgba(accent, 0.6);
+  ctx.shadowBlur = 40;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = PALETTE.sky900;
+  ctx.fill();
+  ctx.restore();
+  drawCircleImage(ctx, cover, cx, cy, r - 6);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 3, 0, Math.PI * 2);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = rgba(accent, 0.8);
+  ctx.stroke();
+}
+
+/** 傾斜立體卡:往右微微轉、投影,像從桌面立起來。 */
+function drawTilted(ctx: Ctx, cover: Image | null, box: CoverBox, accent: string): void {
+  ctx.save();
+  ctx.translate(box.x + box.size / 2, box.y + box.size / 2);
+  ctx.transform(0.94, 0.07, 0, 1, 0, 0);
+  ctx.translate(-box.size / 2, -box.size / 2);
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 36;
+  ctx.shadowOffsetX = 14;
+  ctx.shadowOffsetY = 18;
+  roundRect(ctx, 0, 0, box.size, box.size, 18);
+  ctx.fillStyle = PALETTE.sky900;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  drawCoverRounded(ctx, cover, 0, 0, box.size, box.size, 18);
+  // 右側一道亮邊,像光打在卡的邊緣
+  const edge = ctx.createLinearGradient(box.size - 40, 0, box.size, 0);
+  edge.addColorStop(0, rgba(accent, 0));
+  edge.addColorStop(1, rgba(accent, 0.35));
+  roundRect(ctx, 0, 0, box.size, box.size, 18);
+  ctx.fillStyle = edge;
+  ctx.fill();
+  ctx.restore();
+}
+
+/** CD 光碟:圓形封面、中間透明孔、一圈彩虹反光。 */
+function drawDisc(ctx: Ctx, cover: Image | null, box: CoverBox, accent: string): void {
+  const r = box.size / 2;
+  const cx = box.x + r;
+  const cy = box.y + r;
+  ctx.save();
+  ctx.shadowColor = rgba(accent, 0.5);
+  ctx.shadowBlur = 34;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#0A0A14';
+  ctx.fill();
+  ctx.restore();
+  drawCircleImage(ctx, cover, cx, cy, r - 4);
+  // 反光:幾道斜向的淡色扇形
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.globalCompositeOperation = 'lighter';
+  const sheen = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+  sheen.addColorStop(0.2, 'rgba(255,255,255,0)');
+  sheen.addColorStop(0.42, 'rgba(255,170,220,0.22)');
+  sheen.addColorStop(0.5, 'rgba(170,240,255,0.26)');
+  sheen.addColorStop(0.58, 'rgba(255,240,170,0.22)');
+  sheen.addColorStop(0.8, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  ctx.restore();
+  // 中孔
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.16, 0, Math.PI * 2);
+  ctx.fillStyle = '#0A0A14';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.09, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.16, 0, Math.PI * 2);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = rgba(accent, 0.6);
+  ctx.stroke();
+}
+
+/** 預設:圓角卡 + 發光邊。 */
+function drawRoundedCard(ctx: Ctx, cover: Image | null, box: CoverBox, accent: string): void {
+  ctx.save();
+  ctx.shadowColor = rgba(accent, 0.65);
+  ctx.shadowBlur = 44;
+  roundRect(ctx, box.x, box.y, box.size, box.size, 26);
+  ctx.fillStyle = PALETTE.sky900;
+  ctx.fill();
+  ctx.restore();
+  drawCoverRounded(ctx, cover, box.x, box.y, box.size, box.size, 26);
+  roundRect(ctx, box.x, box.y, box.size, box.size, 26);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = rgba(accent, 0.85);
+  ctx.stroke();
+}
+
+/** 依曲目 id 隨機挑一種呈現畫封面。 */
+export function drawCoverArt(
+  ctx: Ctx,
+  cover: Image | null,
+  box: CoverBox,
+  accent: string,
+  seed: string,
+  variant: CoverVariant = coverVariantFor(seed),
+): void {
+  switch (variant) {
+    case 'feather':
+      drawFeathered(ctx, cover, box, accent);
+      return;
+    case 'photobooth':
+      drawPhotobooth(ctx, cover, box, seed);
+      return;
+    case 'circle':
+      drawCircleCover(ctx, cover, box, accent);
+      return;
+    case 'tilted':
+      drawTilted(ctx, cover, box, accent);
+      return;
+    case 'disc':
+      drawDisc(ctx, cover, box, accent);
+      return;
+    default:
+      drawRoundedCard(ctx, cover, box, accent);
+  }
 }

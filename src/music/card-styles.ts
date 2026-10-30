@@ -20,9 +20,9 @@ import {
   barcodeWidths,
   CARD_HEIGHT,
   CARD_WIDTH,
-  drawAurora,
   drawCircleImage,
   drawCover,
+  drawCoverArt,
   drawCoverRounded,
   drawLabel,
   drawPills,
@@ -78,11 +78,28 @@ const H = CARD_HEIGHT;
 // ── vinyl:唱片機・星空 ──────────────────────────────────────────────────
 
 function drawVinyl(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Image | null): void {
-  const accent = input.paused ? PALETTE.sky300 : PALETTE.aqua;
-  drawSkyBackground(ctx, W, H);
-  drawStarfield(ctx, W, H, input.track.id, 200);
-  // 極光只鋪在右半邊的上方,留左邊給唱片
-  drawAurora(ctx, W, H, undefined, 380, W);
+  // 2026-10-31 使用者反映極光帶對比太強、眼睛痛:改成深暗星空——
+  // 近黑的深靛藍底、星點調暗、沒有極光,只留一道很淡的銀河。
+  const accent = input.paused ? PALETTE.sky300 : '#8FE3D6';
+  const bg = ctx.createLinearGradient(0, H, W, 0);
+  bg.addColorStop(0, '#04061A');
+  bg.addColorStop(0.6, '#070C28');
+  bg.addColorStop(1, '#0B1236');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.filter = 'blur(50px)';
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = PALETTE.sky500;
+  ctx.beginPath();
+  ctx.moveTo(W * 0.25, -40);
+  ctx.lineTo(W * 0.5, -40);
+  ctx.lineTo(W * 1.05, H + 40);
+  ctx.lineTo(W * 0.8, H + 40);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  drawStarfield(ctx, W, H, input.track.id, 180, { sparkles: 4, dim: 0.6 });
 
   const cx = 230;
   const cy = 215;
@@ -90,7 +107,7 @@ function drawVinyl(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Imag
 
   // 唱片後面一圈柔光
   const glow = ctx.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 1.7);
-  glow.addColorStop(0, rgba(input.paused ? PALETTE.sky300 : PALETTE.teal, 0.28));
+  glow.addColorStop(0, rgba(input.paused ? PALETTE.sky300 : PALETTE.teal, 0.12));
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, W, H);
@@ -344,15 +361,7 @@ function drawBlur(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Image
   ctx.fillStyle = bottom;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.6)';
-  ctx.shadowBlur = 40;
-  ctx.shadowOffsetY = 14;
-  roundRect(ctx, 60, 60, 300, 300, 24);
-  ctx.fillStyle = PALETTE.plum900;
-  ctx.fill();
-  ctx.restore();
-  drawCoverRounded(ctx, cover, 60, 60, 300, 300, 24);
+  drawCoverArt(ctx, cover, { x: 60, y: 60, size: 300 }, accent, input.track.id);
 
   const tx = 420;
   const tw = 720;
@@ -554,16 +563,7 @@ function drawNeon(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Image
   ctx.fillRect(0, horizon - 1, W, 2);
   ctx.restore();
 
-  // 封面:霓虹外框
-  ctx.save();
-  ctx.shadowColor = primary;
-  ctx.shadowBlur = 36;
-  roundRect(ctx, 64, 60, 300, 300, 16);
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = primary;
-  ctx.stroke();
-  ctx.restore();
-  drawCoverRounded(ctx, cover, 70, 66, 288, 288, 12);
+  drawCoverArt(ctx, cover, { x: 64, y: 60, size: 300 }, primary, input.track.id);
 
   const tx = 430;
   const tw = 710;
