@@ -432,7 +432,7 @@ export class MusicCommands {
 
     if (!this.#manager.canControl(session, member)) {
       await interaction.reply({
-        embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
+        embeds: [errorEmbed('只有點這首歌的人或管理員能操作。')],
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -474,7 +474,7 @@ export class MusicCommands {
     if (!interaction.isStringSelectMenu()) return;
     if (!this.#manager.canControl(session, member)) {
       await interaction.reply({
-        embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
+        embeds: [errorEmbed('只有點這首歌的人或管理員能操作。')],
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -521,7 +521,7 @@ export class MusicCommands {
       case 'clear': {
         if (!this.#manager.canControl(session, member)) {
           await interaction.reply({
-            embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
+            embeds: [errorEmbed('只有點這首歌的人或管理員能操作。')],
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -607,7 +607,7 @@ export class MusicCommands {
     if (session?.current) {
       if (session.paused) {
         if (!this.#manager.canControl(session, ctx.member)) {
-          await ctx.reply(errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。'), {
+          await ctx.reply(errorEmbed('只有點這首歌的人或管理員能操作。'), {
             ephemeral: true,
           });
           return;
@@ -683,7 +683,7 @@ export class MusicCommands {
       return;
     }
     if (!this.#manager.canControl(session, ctx.member)) {
-      await ctx.reply(errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。'), {
+      await ctx.reply(errorEmbed('只有點這首歌的人或管理員能操作。'), {
         ephemeral: true,
       });
       return;
@@ -720,7 +720,7 @@ export class MusicCommands {
     }
     const session = this.#manager.get(guildId);
     if (session && !this.#manager.canControl(session, ctx.member)) {
-      await ctx.reply(errorEmbed('播放中只有同一語音頻道的人、點歌人或管理員能換樣板。'), {
+      await ctx.reply(errorEmbed('播放中只有點這首歌的人或管理員能換樣板。'), {
         ephemeral: true,
       });
       return;

@@ -109,12 +109,15 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
   }
 
   /**
-   * 操作權限(grill Q6):同一語音頻道的人、這首歌的點歌人、或管理員。
+   * 操作權限(2026-10-31 改,取代 grill Q6):只有**正在播這首歌的點歌人**或管理員
+   * (Manage Guild)能操作面板與控制指令;同一語音頻道的其他人不行。
+   * 沒有在播的時候沒東西好保護,誰都可以。
    */
   canControl(session: GuildSession, member: GuildMember): boolean {
-    if (member.voice.channelId === session.voiceChannelId) return true;
-    if (session.current?.requestedBy.id === member.id) return true;
-    return member.permissions.has(PermissionFlagsBits.ManageGuild);
+    if (member.permissions.has(PermissionFlagsBits.ManageGuild)) return true;
+    const current = session.current;
+    if (!current) return true;
+    return current.requestedBy.id === member.id;
   }
 
   async play(request: PlayRequest): Promise<PlayResult> {
