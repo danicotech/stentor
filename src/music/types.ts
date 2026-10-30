@@ -33,8 +33,8 @@ export const VOLUME_MAX = 200;
 export const VOLUME_DEFAULT = 100;
 export const VOLUME_STEP = 10;
 
-/** 一次最多從播放清單匯入幾首。再多 yt-dlp 的解析時間會超過使用者願意等的程度。 */
-export const MAX_PLAYLIST_IMPORT = 50;
+/** 一次最多從 YouTube 播放清單排幾首進佇列。flat 解析 500 首約 10 秒,再多就不像「點歌」了。 */
+export const MAX_PLAYLIST_IMPORT = 500;
 
 /** 「上一首」最多能退幾首。 */
 export const MAX_HISTORY = 50;

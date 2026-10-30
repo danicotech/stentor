@@ -44,15 +44,17 @@ type CommandName =
   | 'prev'
   | 'pause'
   | 'stop'
+  | 'clear'
   | 'queue'
   | 'volume'
   | 'shuffle'
   | 'loop'
   | 'np'
-  | 'card';
+  | 'card'
+  | 'help';
 
 /** 會動到播放狀態、因此要檢查權限的那些。 */
-type ControlName = Exclude<CommandName, 'play' | 'queue' | 'np' | 'card'>;
+type ControlName = Exclude<CommandName, 'play' | 'queue' | 'np' | 'card' | 'help'>;
 
 const ALIASES: Readonly<Record<string, CommandName>> = {
   p: 'play',
@@ -80,6 +82,17 @@ const ALIASES: Readonly<Record<string, CommandName>> = {
   np: 'np',
   now: 'np',
   card: 'card',
+  n: 'skip',
+  b: 'prev',
+  ps: 'pause',
+  r: 'pause',
+  st: 'stop',
+  x: 'stop',
+  clear: 'clear',
+  c: 'clear',
+  help: 'help',
+  h: 'help',
+  music: 'help',
 };
 
 export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
@@ -88,12 +101,14 @@ export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
   'prev',
   'pause',
   'stop',
+  'clear',
   'queue',
   'volume',
   'shuffle',
   'loop',
   'np',
   'card',
+  'help',
 ]);
 
 export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody[] {
@@ -116,6 +131,8 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
     { name: 'stop', description: '停止並離開語音頻道' },
     { name: 'queue', description: '看佇列' },
     { name: 'np', description: '現在在播什麼' },
+    { name: 'clear', description: '清空佇列(正在播的那首不動)' },
+    { name: 'help', description: '音樂指令一覽(含 ! 快速指令)' },
     {
       name: 'card',
       description: '這個伺服器的「正在播放」卡片樣板',
@@ -445,6 +462,9 @@ export class MusicCommands {
         case 'card':
           await this.#card(ctx, args);
           return;
+        case 'help':
+          await ctx.reply(helpEmbed(), { ephemeral: true });
+          return;
         default:
           await this.#control(ctx, name, args);
           return;
@@ -632,10 +652,45 @@ export class MusicCommands {
         }
         return { text: `🔁 ${who} 把循環切成「${loopLabel(mode)}」` };
       }
+      case 'clear': {
+        const n = session.clearQueue();
+        if (n === 0) return { text: '佇列本來就是空的。', quiet: true };
+        return { text: `🧹 ${who} 清空了佇列(${n} 首)` };
+      }
       default:
         return { text: '不認得這個操作。', quiet: true };
     }
   }
+}
+
+/** 指令一覽。前綴指令的別名直接從 ALIASES 反查,不另外維護一份清單。 */
+export function helpEmbed(): APIEmbed {
+  const aliasesOf = (name: CommandName): string =>
+    Object.entries(ALIASES)
+      .filter(([, target]) => target === name)
+      .map(([alias]) => `\`${PREFIX}${alias}\``)
+      .join(' ');
+  const rows: ReadonlyArray<readonly [CommandName, string]> = [
+    ['play', '點歌:網址、YouTube 清單或關鍵字'],
+    ['skip', '下一首'],
+    ['prev', '上一首'],
+    ['pause', '暫停 / 繼續'],
+    ['stop', '停止並離開語音'],
+    ['clear', '清空佇列'],
+    ['queue', '看佇列(可跳曲)'],
+    ['np', '現在播什麼(重貼面板)'],
+    ['volume', '音量:`!vol 80`、`!vol +`、`!vol -`'],
+    ['shuffle', '打亂佇列'],
+    ['loop', '循環:`!loop one|all|off`,不給就切換'],
+    ['card', '卡片樣板'],
+    ['help', '這張表'],
+  ];
+  return {
+    color: COLOR.neutral,
+    title: '音樂指令',
+    description: rows.map(([name, desc]) => `**/${name}** ${aliasesOf(name)}\n${desc}`).join('\n'),
+    footer: { text: '面板上的按鈕做的事和這些指令一樣。' },
+  };
 }
 
 export function requesterOf(member: GuildMember): Requester {

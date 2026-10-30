@@ -71,6 +71,9 @@ export function nowPlayingEmbed(session: GuildSession, withCard = false): APIEmb
       url: track.url,
       image: { url: `attachment://${CARD_FILENAME}` },
       fields: [
+        { name: '音量', value: String(session.volume), inline: true },
+        { name: '循環', value: loopLabel(session.loop), inline: true },
+        { name: '佇列', value: `${session.queue.length} 首`, inline: true },
         {
           name: `接下來(${session.queue.length} 首)`,
           value: next ? `${trackLink(next)} · ${next.requestedBy.name}` : '佇列是空的',
