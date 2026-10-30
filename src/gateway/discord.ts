@@ -35,7 +35,7 @@ import type { Dispatcher } from './dispatcher.ts';
  * intent 的取捨(stentor/CLAUDE.md 的限制表):
  *   GuildVoiceStates    語音進出。**不需要特權 intent**,而且可靠 → 拿來發點數
  *   GuildMessages       訊息事件。則數不需要特權 intent
- *   MessageContent      **特權**。只有設定打開時才要,關掉仍然計數
+ *   MessageContent      **特權**。記錄訊息內容、或收 `!p` 前綴指令時才要;關掉仍然計數
  *   GuildMessageReactions  表情回應
  *
  * 刻意**沒有** GuildPresences:它是特權 intent,Bot 重啟期間的變化會整段漏掉,
@@ -48,7 +48,9 @@ export function intentsFor(config: Config): GatewayIntentBits[] {
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.GuildMessageReactions,
   ];
-  if (config.messageContentIntent) intents.push(GatewayIntentBits.MessageContent);
+  if (config.messageContentIntent || config.musicPrefixEnabled) {
+    intents.push(GatewayIntentBits.MessageContent);
+  }
   return intents;
 }
 
@@ -147,9 +149,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   client.on(Events.MessageCreate, (message: Message) => {
     if (message.author.bot || !message.guildId) return;
-    void music.commands
-      .handlePrefix(message)
-      .catch((err: unknown) => log.error('前綴指令處理失敗', { error: String(err) }));
+    if (config.musicPrefixEnabled) {
+      void music.commands
+        .handlePrefix(message)
+        .catch((err: unknown) => log.error('前綴指令處理失敗', { error: String(err) }));
+    }
     void messages
       .record({
         guildId: message.guildId,

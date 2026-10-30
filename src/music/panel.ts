@@ -232,7 +232,11 @@ export class MusicPanel {
     const embed: APIEmbed = { color: COLOR.neutral, description: `👋 ${END_TEXT[reason]}` };
     try {
       if (session.panelMessageId) {
-        await channel.messages.edit(session.panelMessageId, { embeds: [embed], components: [] });
+        await channel.messages.edit(session.panelMessageId, {
+          embeds: [embed],
+          components: [],
+          attachments: [],
+        });
       } else if (reason !== 'shutdown') {
         await channel.send({ embeds: [embed] });
       }

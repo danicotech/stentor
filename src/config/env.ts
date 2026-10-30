@@ -47,6 +47,13 @@ export interface Config {
   readonly ytDlpPath: string;
   /** 佇列空或語音頻道沒人多久後離開(grill Q7:5 分鐘)。 */
   readonly musicIdleLeaveMs: number;
+  /**
+   * 是否收 `!p` 這類前綴指令。
+   *
+   * 要讀訊息內容才看得到指令,所以開著就會一併啟用 MESSAGE_CONTENT intent;
+   * 但這**不會**連帶把訊息內容記進 hestia —— 那由 DISCORD_MESSAGE_CONTENT_INTENT 另外決定。
+   */
+  readonly musicPrefixEnabled: boolean;
 }
 
 export class ConfigError extends Error {
@@ -132,6 +139,7 @@ export function loadConfig(env: Env = process.env): Config {
     ffmpegPath: optional(env, 'FFMPEG_PATH', 'ffmpeg'),
     ytDlpPath: optional(env, 'YTDLP_PATH', 'yt-dlp'),
     musicIdleLeaveMs: integer(env, 'MUSIC_IDLE_LEAVE_MS', 5 * 60 * 1000),
+    musicPrefixEnabled: boolean_(env, 'MUSIC_PREFIX_ENABLED', true),
   };
 }
 
@@ -153,5 +161,6 @@ export function redact(config: Config): Record<string, unknown> {
     ffmpegPath: config.ffmpegPath,
     ytDlpPath: config.ytDlpPath,
     musicIdleLeaveMs: config.musicIdleLeaveMs,
+    musicPrefixEnabled: config.musicPrefixEnabled,
   };
 }
