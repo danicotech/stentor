@@ -89,13 +89,7 @@ export function panelComponents(session: GuildSession): Row[] {
           : button('pause', '⏸', '暫停', ButtonStyle.Primary, !playing),
         button('skip', '⏭', '下一首', ButtonStyle.Secondary, !playing),
         button('stop', '⏹', '停止', ButtonStyle.Danger),
-        button(
-          'voldown',
-          '🔉',
-          `${session.volume}`,
-          ButtonStyle.Secondary,
-          session.volume <= VOLUME_MIN,
-        ),
+        button('voldown', '🔉', '音量 −', ButtonStyle.Secondary, session.volume <= VOLUME_MIN),
       ],
     },
     {
