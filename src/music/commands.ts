@@ -17,6 +17,7 @@ import {
   type Message,
   type MessageComponentInteraction,
   type RESTPostAPIApplicationCommandsJSONBody,
+  type VoiceBasedChannel,
 } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
@@ -126,13 +127,13 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
   return [
     {
       name: 'play',
-      description: '播 YouTube:貼網址、播放清單,或直接打關鍵字搜尋',
+      description: '播 YouTube:貼網址、播放清單或關鍵字;不帶參數 = 繼續上次的',
       options: [
         {
           name: 'query',
-          description: 'YouTube 網址或關鍵字',
+          description: 'YouTube 網址或關鍵字;不給就接著上次的繼續播',
           type: ApplicationCommandOptionType.String,
-          required: true,
+          required: false,
         },
       ],
     },
@@ -259,7 +260,10 @@ export class MusicCommands {
 
     const name = interaction.commandName as CommandName;
     const args: string[] = [];
-    if (name === 'play') args.push(interaction.options.getString('query', true));
+    if (name === 'play') {
+      const query = interaction.options.getString('query', false);
+      if (query) args.push(query);
+    }
     if (name === 'volume') {
       const level = interaction.options.getInteger('level', false);
       if (level !== null) args.push(String(level));
@@ -568,13 +572,13 @@ export class MusicCommands {
   }
 
   async #play(ctx: CommandContext, query: string): Promise<void> {
-    if (!query.trim()) {
-      await ctx.reply(errorEmbed(`要播什麼?例如 \`${PREFIX}p 周杰倫 晴天\` 或貼 YouTube 網址。`));
-      return;
-    }
     const voiceChannel = ctx.member.voice.channel;
     if (!voiceChannel) {
       await ctx.reply(errorEmbed('先進一個語音頻道,我再進去播。'));
+      return;
+    }
+    if (!query.trim()) {
+      await this.#resume(ctx, voiceChannel);
       return;
     }
 
@@ -587,6 +591,57 @@ export class MusicCommands {
       requester: requesterOf(ctx.member),
     });
     await ctx.reply(queuedEmbed(result.tracks, result.position, result.playlistTitle));
+  }
+
+  /**
+   * 不帶參數的 `!p` / `/play`:不加歌,把上次的接著播。
+   *   暫停中 → 繼續;正在播 → 什麼都不做;bot 已離開 → 把上次剩下的歌排回來從頭接。
+   */
+  async #resume(ctx: CommandContext, voiceChannel: VoiceBasedChannel): Promise<void> {
+    const guildId = ctx.member.guild.id;
+    const session = this.#manager.get(guildId);
+    if (session?.current) {
+      if (session.paused) {
+        if (!this.#manager.canControl(session, ctx.member)) {
+          await ctx.reply(errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。'), {
+            ephemeral: true,
+          });
+          return;
+        }
+        session.togglePause();
+        session.note(`▶ ${ctx.member.displayName} 繼續播放`);
+        await ctx.reply(infoEmbed(`▶ ${ctx.member.displayName} 繼續播放`, COLOR.playing));
+        return;
+      }
+      await ctx.reply(infoEmbed('已經在播了。要加歌就在後面接網址或關鍵字。'), { ephemeral: true });
+      return;
+    }
+    const leftover = this.#manager.takeLeftover(guildId);
+    if (leftover.length === 0) {
+      await ctx.reply(
+        errorEmbed(
+          `上次沒有留下沒播完的歌。要播什麼?例如 \`${PREFIX}p 周杰倫 晴天\` 或貼 YouTube 網址。`,
+        ),
+      );
+      return;
+    }
+    await ctx.defer();
+    const result = await this.#manager.enqueueResolved(
+      {
+        guild: ctx.member.guild,
+        voiceChannel,
+        textChannelId: ctx.channelId,
+        requester: requesterOf(ctx.member),
+      },
+      leftover,
+    );
+    const first = result.tracks[0];
+    await ctx.reply(
+      infoEmbed(
+        `▶ ${ctx.member.displayName} 接著上次的繼續:**${first?.title ?? ''}**,共 ${result.tracks.length} 首。`,
+        COLOR.playing,
+      ),
+    );
   }
 
   async #nowPlaying(ctx: CommandContext): Promise<void> {
@@ -761,7 +816,7 @@ export function helpEmbed(): APIEmbed {
       .map(([alias]) => `\`${PREFIX}${alias}\``)
       .join(' ');
   const rows: ReadonlyArray<readonly [CommandName, string]> = [
-    ['play', '點歌:網址、YouTube 清單或關鍵字'],
+    ['play', '點歌:網址、YouTube 清單或關鍵字;不帶參數 = 接著上次的繼續播'],
     ['skip', '下一首'],
     ['prev', '上一首'],
     ['pause', '暫停 / 繼續'],

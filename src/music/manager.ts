@@ -64,6 +64,8 @@ export function humanIdsOf(channel: VoiceBasedChannel): string[] {
 
 export class MusicManager extends EventEmitter<ManagerEvents> {
   readonly #sessions = new Map<string, GuildSession>();
+  /** 每個伺服器上一次 session 結束時沒播完的歌;不帶參數的 /play 會拿回來繼續。 */
+  readonly #leftovers = new Map<string, readonly Track[]>();
   /** 每個伺服器的卡片樣板。存記憶體,重啟回預設(grill Q9)。 */
   readonly #cardStyles = new Map<string, CardChoice>();
   readonly #ytdlp: YtDlp;
@@ -87,6 +89,13 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
 
   sessions(): Iterable<GuildSession> {
     return this.#sessions.values();
+  }
+
+  /** 拿走上一次沒播完的歌(拿走就清掉,免得同一批被接兩次)。 */
+  takeLeftover(guildId: string): readonly Track[] {
+    const tracks = this.#leftovers.get(guildId) ?? [];
+    this.#leftovers.delete(guildId);
+    return tracks;
   }
 
   cardStyleOf(guildId: string): CardChoice {
@@ -186,6 +195,7 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
     session.on('trackError', (track, reason) => this.emit('trackError', session, track, reason));
     session.on('ended', (reason) => {
       if (this.#sessions.get(request.guild.id) === session) this.#sessions.delete(request.guild.id);
+      if (session.leftover.length > 0) this.#leftovers.set(request.guild.id, session.leftover);
       this.emit('ended', session, reason);
     });
 

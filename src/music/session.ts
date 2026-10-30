@@ -107,6 +107,11 @@ export class GuildSession extends EventEmitter<SessionEvents> {
   panelMessageId: string | null = null;
   /** 最近一次操作的描述(「小明 跳過了 …」),顯示在面板 footer 讓其他人知道是誰按的。 */
   lastAction: string | null = null;
+  /**
+   * session 結束當下還沒播完的歌(正在播的那首排第一)。
+   * 給不帶參數的 `!p` / `/play` 用:把上次的拿出來接著播(2026-10-31 使用者要求)。
+   */
+  leftover: readonly Track[] = [];
 
   readonly #player: AudioPlayer;
   readonly #connection: VoiceConnection;
@@ -408,10 +413,11 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     if (this.#connection.state.status !== VoiceConnectionStatus.Destroyed) {
       this.#connection.destroy();
     }
+    this.leftover = this.current ? [this.current, ...this.playOrder()] : this.playOrder();
     this.queue.length = 0;
     this.history.length = 0;
     this.current = null;
-    this.#log.info('session 結束', { reason });
+    this.#log.info('session 結束', { reason, leftover: this.leftover.length });
     this.emit('ended', reason);
     this.removeAllListeners();
   }
