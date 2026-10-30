@@ -91,6 +91,11 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
     return this.#sessions.values();
   }
 
+  /** 看一眼上一次沒播完的歌(不拿走)。沒在播的時候 `!q` 顯示這份。 */
+  peekLeftover(guildId: string): readonly Track[] {
+    return this.#leftovers.get(guildId) ?? [];
+  }
+
   /** 拿走上一次沒播完的歌(拿走就清掉,免得同一批被接兩次)。 */
   takeLeftover(guildId: string): readonly Track[] {
     const tracks = this.#leftovers.get(guildId) ?? [];

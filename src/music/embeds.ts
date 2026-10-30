@@ -122,6 +122,23 @@ export function queueEmbed(session: GuildSession, page = 1): APIEmbed {
   };
 }
 
+/** bot 不在線時的清單:上次沒播完、`!p` 會接著播的那些歌。 */
+export function leftoverEmbed(tracks: readonly Track[]): APIEmbed {
+  const shown = tracks.slice(0, QUEUE_PAGE_SIZE);
+  const width = String(tracks.length).length;
+  const lines = shown.map(
+    (t, i) =>
+      `\`${String(i + 1).padStart(width, ' ')}\` [${safeTitle(shortTitle(t.title))}](${t.url}) · ${formatDuration(t.durationMs)} · ${t.requestedBy.name}`,
+  );
+  if (tracks.length > shown.length) lines.push(`…還有 ${tracks.length - shown.length} 首`);
+  return {
+    color: COLOR.neutral,
+    title: `上次沒播完的歌(${tracks.length} 首)`,
+    description: lines.join('\n'),
+    footer: { text: '進語音頻道後用 !p 或 /play(不帶參數)接著播' },
+  };
+}
+
 export function infoEmbed(text: string, color: number = COLOR.neutral): APIEmbed {
   return { color, description: text };
 }

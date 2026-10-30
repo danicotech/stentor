@@ -30,7 +30,15 @@ import {
   type ButtonAction,
   type QueueComponent,
 } from './components.ts';
-import { COLOR, errorEmbed, infoEmbed, loopLabel, queueEmbed, queuedEmbed } from './embeds.ts';
+import {
+  COLOR,
+  errorEmbed,
+  infoEmbed,
+  leftoverEmbed,
+  loopLabel,
+  queueEmbed,
+  queuedEmbed,
+} from './embeds.ts';
 import { MusicError, type MusicManager } from './manager.ts';
 import { noticePayload, panelPayload, type PanelPayload } from './panel.ts';
 import { PLAYLIST_COMMAND, type PlaylistCommands } from './playlists.ts';
@@ -103,6 +111,7 @@ const ALIASES: Readonly<Record<string, CommandName>> = {
   music: 'help',
   pl: 'playlist',
   playlist: 'playlist',
+  mylist: 'playlist',
 };
 
 export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
@@ -666,7 +675,12 @@ export class MusicCommands {
   async #queue(ctx: CommandContext): Promise<void> {
     const session = this.#manager.get(ctx.member.guild.id);
     if (!session) {
-      await ctx.reply(infoEmbed('佇列是空的,也沒有在播東西。'), { ephemeral: true });
+      // 沒在播也能看:上次剩下、!p 會接著播的那份(2026-10-31 使用者要求隨時能看)
+      const leftover = this.#manager.peekLeftover(ctx.member.guild.id);
+      await ctx.reply(
+        leftover.length > 0 ? leftoverEmbed(leftover) : infoEmbed('佇列是空的,也沒有在播東西。'),
+        { ephemeral: true },
+      );
       return;
     }
     const payload = queuePayload(session, 1);
