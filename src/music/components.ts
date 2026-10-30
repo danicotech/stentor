@@ -13,8 +13,8 @@ import type {
   APIStringSelectComponent,
 } from 'discord.js';
 
-import { clamp, LIMITS } from '../render/limits.ts';
-import { formatDuration } from './embeds.ts';
+import { LIMITS } from '../render/limits.ts';
+import { QUEUE_PAGE_SIZE, queuePageCount } from './embeds.ts';
 import type { GuildSession } from './session.ts';
 import { VOLUME_DEFAULT, VOLUME_MAX, VOLUME_MIN, VOLUME_STEP } from './types.ts';
 
@@ -43,9 +43,16 @@ export interface PlaylistComponent {
   readonly arg: string;
 }
 
+export interface QueueComponent {
+  readonly kind: 'queue';
+  readonly action: 'prev' | 'next' | 'page' | 'clear';
+  /** prev / next 帶著目前頁數;其他為 0。 */
+  readonly page: number;
+}
+
 export type ParsedComponent =
   | { readonly kind: 'button'; readonly action: ButtonAction }
-  | { readonly kind: 'jump' }
+  | QueueComponent
   | { readonly kind: 'volume' }
   | PlaylistComponent;
 
@@ -53,12 +60,20 @@ export function buttonId(action: ButtonAction): string {
   return `${COMPONENT_PREFIX}btn:${action}`;
 }
 
-export const JUMP_SELECT_ID = `${COMPONENT_PREFIX}jump`;
 export const VOLUME_SELECT_ID = `${COMPONENT_PREFIX}vol`;
+/** 佇列檢視的元件都以這個開頭:`music:q:prev:3`、`music:q:page`、`music:q:clear`。 */
+export const QUEUE_PREFIX = `${COMPONENT_PREFIX}q:`;
 
 export function parseComponentId(customId: string): ParsedComponent | null {
-  if (customId === JUMP_SELECT_ID) return { kind: 'jump' };
   if (customId === VOLUME_SELECT_ID) return { kind: 'volume' };
+  const q = /^music:q:(prev|next|page|clear)(?::(\d+))?$/.exec(customId);
+  if (q) {
+    return {
+      kind: 'queue',
+      action: q[1] as QueueComponent['action'],
+      page: Number.parseInt(q[2] ?? '0', 10) || 0,
+    };
+  }
   const pl = /^music:pl:([a-z]+)(?::(.*))?$/.exec(customId);
   if (pl) return { kind: 'playlist', action: pl[1] as string, arg: pl[2] ?? '' };
   const match = /^music:btn:([a-z]+)$/.exec(customId);
@@ -149,35 +164,76 @@ export function parseVolumeValue(value: string): number | null {
   return n;
 }
 
-/** 佇列清單底下的「跳到這一首」下拉選單。佇列空的話回空陣列。 */
-export function queueComponents(session: GuildSession): Row[] {
-  const shown = session.queue.slice(0, LIMITS.selectOptions);
-  if (shown.length === 0) return [];
-  const select: APIStringSelectComponent = {
-    type: ComponentType.StringSelect,
-    custom_id: JUMP_SELECT_ID,
-    placeholder: '跳到佇列裡的某一首…',
-    min_values: 1,
-    max_values: 1,
-    options: shown.map((track, i) => ({
-      // value 帶著 id:選單是舊的、佇列已經變了的話,id 對不上就不跳。
-      value: `${i + 1}:${track.id}`,
-      label: clamp(`${i + 1}. ${track.title}`, LIMITS.selectOptionLabel),
-      description: clamp(
-        `${formatDuration(track.durationMs)} · ${track.requestedBy.name}`,
-        LIMITS.selectOptionDescription,
-      ),
-    })),
-  };
-  return [{ type: ComponentType.ActionRow, components: [select] }];
-}
-
-/** 解析 jump 選單的值。對不上目前佇列就回 null。 */
-export function parseJumpValue(session: GuildSession, value: string): number | null {
-  const [pos, id] = value.split(':');
-  const position = Number.parseInt(pos ?? '', 10);
-  if (!Number.isInteger(position) || position < 1) return null;
-  const track = session.queue[position - 1];
-  if (!track || track.id !== id) return null;
-  return position;
+/**
+ * 佇列檢視的元件(2026-10-31 使用者規格):
+ *   第一排  ◀ 上一頁 | 下一頁 ▶ | 🧹 清除佇列
+ *   第二排  頁數下拉(Discord 的下拉必須獨佔一排,所以放不進第一排中間)
+ * 只有一頁時不放第二排;佇列空時只剩清除(disabled)。
+ */
+export function queueComponents(session: GuildSession, page: number): Row[] {
+  const pages = queuePageCount(session);
+  const current = Math.min(Math.max(1, page), pages);
+  const rows: Row[] = [
+    {
+      type: ComponentType.ActionRow,
+      components: [
+        {
+          type: ComponentType.Button,
+          style: ButtonStyle.Secondary,
+          custom_id: `${QUEUE_PREFIX}prev:${current}`,
+          emoji: { name: '◀' },
+          label: '上一頁',
+          disabled: current <= 1,
+        },
+        {
+          type: ComponentType.Button,
+          style: ButtonStyle.Secondary,
+          custom_id: `${QUEUE_PREFIX}next:${current}`,
+          emoji: { name: '▶' },
+          label: '下一頁',
+          disabled: current >= pages,
+        },
+        {
+          type: ComponentType.Button,
+          style: ButtonStyle.Danger,
+          custom_id: `${QUEUE_PREFIX}clear`,
+          emoji: { name: '🧹' },
+          label: '清除佇列',
+          disabled: session.queue.length === 0,
+        },
+      ],
+    },
+  ];
+  if (pages > 1) {
+    // 下拉最多 25 個選項:頁數多時以目前頁為中心取一段
+    const half = Math.floor(LIMITS.selectOptions / 2);
+    let from = Math.max(1, current - half);
+    const to = Math.min(pages, from + LIMITS.selectOptions - 1);
+    from = Math.max(1, to - LIMITS.selectOptions + 1);
+    const options = [];
+    for (let n = from; n <= to; n += 1) {
+      const first = (n - 1) * QUEUE_PAGE_SIZE + 1;
+      const last = Math.min(session.queue.length, n * QUEUE_PAGE_SIZE);
+      options.push({
+        value: String(n),
+        label: `第 ${n} 頁`,
+        description: `第 ${first}–${last} 首`,
+        default: n === current,
+      });
+    }
+    rows.push({
+      type: ComponentType.ActionRow,
+      components: [
+        {
+          type: ComponentType.StringSelect,
+          custom_id: `${QUEUE_PREFIX}page`,
+          placeholder: `第 ${current} / ${pages} 頁`,
+          min_values: 1,
+          max_values: 1,
+          options,
+        },
+      ],
+    });
+  }
+  return rows;
 }

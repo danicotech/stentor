@@ -71,30 +71,44 @@ export function queuedEmbed(
   };
 }
 
-export function queueEmbed(session: GuildSession): APIEmbed {
+/**
+ * 佇列一頁幾首(2026-10-31 使用者要求一頁盡量多、一行一首)。
+ * 一行約 80 字(標題截 48 字、不放連結),40 行落在 embed 4096 字的上限內。
+ */
+export const QUEUE_PAGE_SIZE = 40;
+
+export function queuePageCount(session: GuildSession): number {
+  return Math.max(1, Math.ceil(session.queue.length / QUEUE_PAGE_SIZE));
+}
+
+function shortTitle(title: string): string {
+  return title.length > 48 ? `${title.slice(0, 47)}…` : title;
+}
+
+export function queueEmbed(session: GuildSession, page = 1): APIEmbed {
+  const pages = queuePageCount(session);
+  const current = Math.min(Math.max(1, page), pages);
   const lines: string[] = [];
   if (session.current) {
     lines.push(
-      `**正在播放** ${trackLink(session.current)} · ${formatDuration(session.elapsedMs)} / ${formatDuration(session.current.durationMs)} · <@${session.current.requestedBy.id}>`,
+      `**正在播放** ${trackLink(session.current)} · ${formatDuration(session.elapsedMs)} / ${formatDuration(session.current.durationMs)} · ${session.current.requestedBy.name}`,
     );
   }
-  const shown = session.queue.slice(0, 10);
+  const start = (current - 1) * QUEUE_PAGE_SIZE;
+  const shown = session.queue.slice(start, start + QUEUE_PAGE_SIZE);
   if (shown.length === 0) {
-    lines.push(session.current ? '\n佇列是空的,播完這首就休息。' : '什麼都沒在播。');
+    lines.push(session.current ? '佇列是空的,播完這首就休息。' : '什麼都沒在播。');
   } else {
-    lines.push('');
+    const width = String(session.queue.length).length;
     shown.forEach((t, i) => {
       lines.push(
-        `\`${String(i + 1).padStart(2, ' ')}\` ${trackLink(t)} · ${formatDuration(t.durationMs)} · <@${t.requestedBy.id}>`,
+        `\`${String(start + i + 1).padStart(width, ' ')}\` ${shortTitle(t.title)} · ${formatDuration(t.durationMs)} · ${t.requestedBy.name}`,
       );
     });
-    if (session.queue.length > shown.length) {
-      lines.push(`…還有 ${session.queue.length - shown.length} 首`);
-    }
   }
   return {
     color: session.paused ? COLOR.paused : COLOR.playing,
-    title: '佇列',
+    title: pages > 1 ? `佇列(第 ${current} / ${pages} 頁)` : '佇列',
     description: lines.join('\n'),
     footer: {
       text: `${session.queue.length} 首待播 · 總長 ${formatDuration(session.queueDurationMs)} · 音量 ${session.volume} · ${loopLabel(session.loop)}`,

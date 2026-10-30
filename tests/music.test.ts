@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { buttonId, JUMP_SELECT_ID, parseComponentId } from '../src/music/components.ts';
+import { buttonId, parseComponentId, QUEUE_PREFIX } from '../src/music/components.ts';
 import { formatDuration } from '../src/music/embeds.ts';
 import { progressBar } from '../src/music/panel.ts';
 import { explainFailure, isUrl } from '../src/music/ytdlp.ts';
@@ -15,8 +15,23 @@ describe('music/components custom_id', () => {
     assert.deepEqual(parseComponentId(buttonId('voldown')), { kind: 'button', action: 'voldown' });
   });
 
-  test('跳曲選單', () => {
-    assert.deepEqual(parseComponentId(JUMP_SELECT_ID), { kind: 'jump' });
+  test('佇列翻頁元件帶著頁數', () => {
+    assert.deepEqual(parseComponentId(`${QUEUE_PREFIX}next:3`), {
+      kind: 'queue',
+      action: 'next',
+      page: 3,
+    });
+    assert.deepEqual(parseComponentId(`${QUEUE_PREFIX}page`), {
+      kind: 'queue',
+      action: 'page',
+      page: 0,
+    });
+    assert.deepEqual(parseComponentId(`${QUEUE_PREFIX}clear`), {
+      kind: 'queue',
+      action: 'clear',
+      page: 0,
+    });
+    assert.equal(parseComponentId(`${QUEUE_PREFIX}nuke`), null);
   });
 
   test('不認得的動作回 null,不會被當成別的', () => {

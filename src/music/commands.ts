@@ -24,10 +24,10 @@ import { CARD_STYLE_LABEL, CARD_STYLES, isCardStyle } from './card.ts';
 import {
   COMPONENT_PREFIX,
   parseComponentId,
-  parseJumpValue,
   parseVolumeValue,
   queueComponents,
   type ButtonAction,
+  type QueueComponent,
 } from './components.ts';
 import { COLOR, errorEmbed, infoEmbed, loopLabel, queueEmbed, queuedEmbed } from './embeds.ts';
 import { MusicError, type MusicManager } from './manager.ts';
@@ -362,8 +362,8 @@ export class MusicCommands {
     }
 
     try {
-      if (parsed.kind === 'jump') {
-        await this.#jump(interaction, session, member);
+      if (parsed.kind === 'queue') {
+        await this.#queueComponent(interaction, session, member, parsed);
         return;
       }
       if (parsed.kind === 'volume') {
@@ -391,11 +391,7 @@ export class MusicCommands {
     action: ButtonAction,
   ): Promise<void> {
     if (action === 'queue') {
-      await interaction.reply({
-        embeds: [queueEmbed(session)],
-        components: queueComponents(session),
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply({ ...queuePayload(session, 1), flags: MessageFlags.Ephemeral });
       return;
     }
     if (action === 'save') {
@@ -472,37 +468,43 @@ export class MusicCommands {
     await interaction.editReply({ ...payload, attachments: [] });
   }
 
-  async #jump(
+  /** 佇列檢視的翻頁與清除。清除要權限,翻頁不用(本來就只有自己看得到)。 */
+  async #queueComponent(
     interaction: MessageComponentInteraction<'cached'>,
     session: GuildSession,
     member: GuildMember,
+    parsed: QueueComponent,
   ): Promise<void> {
-    if (!interaction.isStringSelectMenu()) return;
-    if (!this.#manager.canControl(session, member)) {
-      await interaction.reply({
-        embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
+    let page = parsed.page || 1;
+    switch (parsed.action) {
+      case 'prev':
+        page = parsed.page - 1;
+        break;
+      case 'next':
+        page = parsed.page + 1;
+        break;
+      case 'page':
+        page = interaction.isStringSelectMenu()
+          ? Number.parseInt(interaction.values[0] ?? '1', 10) || 1
+          : 1;
+        break;
+      case 'clear': {
+        if (!this.#manager.canControl(session, member)) {
+          await interaction.reply({
+            embeds: [errorEmbed('要先進同一個語音頻道才能操作(點歌的人與管理員除外)。')],
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        const n = session.clearQueue();
+        if (n > 0) session.note(`🧹 ${member.displayName} 清空了佇列(${n} 首)`);
+        page = 1;
+        break;
+      }
+      default:
+        break;
     }
-    const position = parseJumpValue(session, interaction.values[0] ?? '');
-    if (position === null) {
-      await interaction.update({
-        embeds: [queueEmbed(session)],
-        components: queueComponents(session),
-      });
-      await interaction.followUp({
-        embeds: [infoEmbed('佇列已經變了,清單重新整理過,再選一次。')],
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-    const target = session.jumpTo(position);
-    if (target) session.note(`${member.displayName} 跳到了 ${target.title}`);
-    await interaction.update({
-      embeds: [queueEmbed(session)],
-      components: queueComponents(session),
-    });
+    await interaction.update(queuePayload(session, page));
   }
 
   async #execute(ctx: CommandContext, name: CommandName, args: readonly string[]): Promise<void> {
@@ -589,7 +591,11 @@ export class MusicCommands {
       await ctx.reply(infoEmbed('佇列是空的,也沒有在播東西。'), { ephemeral: true });
       return;
     }
-    await ctx.reply(queueEmbed(session), { ephemeral: true, components: queueComponents(session) });
+    const payload = queuePayload(session, 1);
+    await ctx.reply(payload.embeds[0] as APIEmbed, {
+      ephemeral: true,
+      components: payload.components,
+    });
   }
 
   async #control(ctx: CommandContext, name: ControlName, args: readonly string[]): Promise<void> {
@@ -756,6 +762,10 @@ export function helpEmbed(): APIEmbed {
     description: rows.map(([name, desc]) => `**/${name}** ${aliasesOf(name)}\n${desc}`).join('\n'),
     footer: { text: '面板上的按鈕做的事和這些指令一樣。' },
   };
+}
+
+function queuePayload(session: GuildSession, page: number) {
+  return { embeds: [queueEmbed(session, page)], components: queueComponents(session, page) };
 }
 
 export function requesterOf(member: GuildMember): Requester {
