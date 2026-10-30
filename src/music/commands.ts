@@ -462,10 +462,6 @@ export class MusicCommands {
       await ctx.reply(errorEmbed('先進一個語音頻道,我再進去播。'));
       return;
     }
-    if (!voiceChannel.joinable) {
-      await ctx.reply(errorEmbed('我進不去那個語音頻道(沒有連接權限)。'));
-      return;
-    }
 
     await ctx.defer();
     const result = await this.#manager.play({

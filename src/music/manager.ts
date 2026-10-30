@@ -4,6 +4,7 @@
 // 事件往外轉發時帶著 session,訂閱者(面板)用它找回要編輯哪則訊息。
 
 import {
+  ChannelType,
   PermissionFlagsBits,
   type Guild,
   type GuildMember,
@@ -142,16 +143,21 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
   async #sessionFor(request: Omit<PlayRequest, 'query'>): Promise<GuildSession> {
     const existing = this.#sessions.get(request.guild.id);
     if (existing && !existing.destroyed) {
-      if (existing.voiceChannelId !== request.voiceChannel.id && existing.current) {
-        throw new MusicError('我正在別的語音頻道播歌,先到那邊一起聽,或等那邊播完。');
-      }
+      existing.textChannelId = request.textChannelId;
       if (existing.voiceChannelId !== request.voiceChannel.id) {
-        // 沒在播,直接搬過去:收掉舊的、開新的。
-        existing.destroy('stopped');
-      } else {
-        existing.textChannelId = request.textChannelId;
-        return existing;
+        // 無條件跟著點歌的人走(2026-10-31):正在播也搬,佇列不動。
+        try {
+          await existing.moveTo(request.voiceChannel.id, humanCountOf(request.voiceChannel));
+        } catch (err) {
+          this.#log.warn('搬到新語音頻道失敗', {
+            guild_id: request.guild.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          throw new MusicError('搬不進你的語音頻道。檢查一下我有沒有那裡的「連接」權限。');
+        }
+        await this.#ensureSpeaking(request.guild, request.voiceChannel);
       }
+      return existing;
     }
 
     const session = new GuildSession({
@@ -183,6 +189,29 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
       });
       throw new MusicError('進不去語音頻道。檢查一下我有沒有「連接」與「說話」的權限。');
     }
+    await this.#ensureSpeaking(request.guild, request.voiceChannel);
     return session;
+  }
+
+  /**
+   * 舞台頻道:進去之後預設是觀眾(suppressed),沒人聽得到。
+   * 有「管理舞台」權限就直接解除靜音;沒有就舉手申請,等主持人放行。
+   */
+  async #ensureSpeaking(guild: Guild, channel: VoiceBasedChannel): Promise<void> {
+    if (channel.type !== ChannelType.GuildStageVoice) return;
+    try {
+      const me = await guild.members.fetchMe();
+      try {
+        await me.voice.setSuppressed(false);
+      } catch {
+        await me.voice.setRequestToSpeak(true);
+        this.#log.info('舞台頻道:已舉手申請發言,等主持人放行', { guild_id: guild.id });
+      }
+    } catch (err) {
+      this.#log.warn('舞台頻道發言權處理失敗', {
+        guild_id: guild.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 }

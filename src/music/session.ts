@@ -160,6 +160,21 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     return this.#connection.joinConfig.channelId ?? '';
   }
 
+  /**
+   * 搬到另一個語音頻道,佇列與正在播的歌都保留。
+   *
+   * 規則(2026-10-31):bot 無條件跟著點歌的人走,不管它現在在哪個頻道、
+   * 有沒有在播。舞台頻道也一樣,發言權由 manager 在搬完之後處理。
+   */
+  async moveTo(channelId: string, humanCount: number): Promise<void> {
+    if (this.#destroyed || this.voiceChannelId === channelId) return;
+    this.#connection.rejoin({ ...this.#connection.joinConfig, channelId });
+    await entersState(this.#connection, VoiceConnectionStatus.Ready, CONNECT_TIMEOUT_MS);
+    this.#humans = humanCount;
+    this.#reviewIdle();
+    this.emit('change');
+  }
+
   get paused(): boolean {
     const status = this.#player.state.status;
     return status === AudioPlayerStatus.Paused || status === AudioPlayerStatus.AutoPaused;
