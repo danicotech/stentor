@@ -308,11 +308,15 @@ export class MusicCommands {
     const session = this.#manager.get(interaction.guildId);
     if (!session) {
       // 舊面板:把按鈕拿掉,免得一直有人按。
-      await interaction.update({ components: [] }).catch(() => undefined);
-      await interaction.followUp({
-        embeds: [infoEmbed('這一輪播放已經結束了,再點一次歌就會有新的面板。')],
-        flags: MessageFlags.Ephemeral,
-      });
+      const notice = infoEmbed('這一輪播放已經結束了,再點一次歌就會有新的面板。');
+      try {
+        await interaction.update({ components: [] });
+        await interaction.followUp({ embeds: [notice], flags: MessageFlags.Ephemeral });
+      } catch {
+        await interaction
+          .reply({ embeds: [notice], flags: MessageFlags.Ephemeral })
+          .catch(() => undefined);
+      }
       return;
     }
 
@@ -365,17 +369,22 @@ export class MusicCommands {
       return;
     }
 
+    // 畫卡片(抓封面 + canvas)常常超過 Discord 的 3 秒期限,先卡位再做事。
+    await interaction.deferUpdate();
+
     const name: ControlName = action === 'voldown' || action === 'volup' ? 'volume' : action;
     const args = action === 'voldown' ? ['-'] : action === 'volup' ? ['+'] : [];
     const outcome = this.#perform(session, member, name, args);
 
     if (name === 'stop') {
       // session 已經結束,面板由 panel.ts 的 ended 處理改成「已結束」。
-      await interaction.deferUpdate();
       return;
     }
     if (outcome.quiet) {
-      await interaction.reply({ embeds: [infoEmbed(outcome.text)], flags: MessageFlags.Ephemeral });
+      await interaction.followUp({
+        embeds: [infoEmbed(outcome.text)],
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     session.note(outcome.text);
@@ -384,7 +393,8 @@ export class MusicCommands {
       this.#manager.cardStyleOf(session.guildId),
       this.#log,
     );
-    await interaction.update({ ...payload, attachments: [] });
+    // deferUpdate 之後 editReply 編輯的就是這則面板。
+    await interaction.editReply({ ...payload, attachments: [] });
   }
 
   async #jump(
