@@ -1,0 +1,134 @@
+// 「正在播放」卡片:用 canvas 先把圖畫好,再當附件塞進 embed。
+//
+// 每個伺服器選一款樣板(grill Q9),樣板清單與版面在 card-styles.ts,
+// 畫元素的工具在 card-draw.ts。這支檔案負責字型、圖片快取與入口。
+// 這裡不認識 Discord:輸入是純資料,輸出是 WebP 的 Buffer。
+
+import { createCanvas, GlobalFonts, loadImage, type Image } from '@napi-rs/canvas';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import type { Logger } from '../shared/log.ts';
+import { CARD_HEIGHT, CARD_WIDTH, FONT_BRUSH, FONT_MONO, FONT_TEXT } from './card-draw.ts';
+import type { CardInput } from './card-draw.ts';
+import { CARD_STYLE_LABEL, CARD_STYLES, RENDERERS, type CardStyle } from './card-styles.ts';
+import type { Track } from './types.ts';
+
+export { CARD_STYLE_LABEL, CARD_STYLES, type CardStyle } from './card-styles.ts';
+export { CARD_HEIGHT, CARD_WIDTH, type CardInput } from './card-draw.ts';
+
+export const DEFAULT_CARD_STYLE: CardStyle = 'vinyl';
+/** 附件檔名;embed 用 attachment://<這個> 引用。 */
+export const CARD_FILENAME = 'now-playing.webp';
+
+export function isCardStyle(value: string): value is CardStyle {
+  return (CARD_STYLES as readonly string[]).includes(value);
+}
+
+export function cardStyleLabel(style: CardStyle): string {
+  return CARD_STYLE_LABEL[style];
+}
+
+// ── 字型 ────────────────────────────────────────────────────────────────
+
+let fontsReady = false;
+
+/** 註冊一次就好;失敗只警告,canvas 會退回內建字型(中文會變方塊,但不會炸)。 */
+export function ensureFonts(log?: Logger): void {
+  if (fontsReady) return;
+  fontsReady = true;
+  // 拍立得的手寫歌名用 theatron 素材裡的王漢宗中行書(完整字集)。
+  // web/public/fonts/guanju-brush.ttf 是它的子集,只有「觀局雅集」四個字,不能拿來寫歌名。
+  const brush = fileURLToPath(
+    new URL('../../../theatron/sources/lunjian/lab/font/王漢宗中行書繁.ttf', import.meta.url),
+  );
+  const candidates: ReadonlyArray<readonly [string, string]> = [
+    ['C:/Windows/Fonts/msjh.ttc', FONT_TEXT],
+    ['C:/Windows/Fonts/msjhbd.ttc', FONT_TEXT],
+    ['C:/Windows/Fonts/consola.ttf', FONT_MONO],
+    ['C:/Windows/Fonts/consolab.ttf', FONT_MONO],
+    [brush, FONT_BRUSH],
+    // Linux 容器裡的備援
+    ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', FONT_TEXT],
+    ['/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf', FONT_MONO],
+  ];
+  let loaded = 0;
+  for (const [path, alias] of candidates) {
+    try {
+      if (existsSync(path) && GlobalFonts.registerFromPath(path, alias)) loaded += 1;
+    } catch {
+      // 壞掉的字型檔就跳過。
+    }
+  }
+  if (loaded === 0) log?.warn('卡片字型一個都沒載到,中文會變方塊');
+}
+
+// ── 圖片快取 ─────────────────────────────────────────────────────────────
+
+const imageCache = new Map<string, Image | null>();
+const IMAGE_CACHE_MAX = 128;
+
+function remember(key: string, image: Image | null): void {
+  if (imageCache.size >= IMAGE_CACHE_MAX) {
+    const oldest = imageCache.keys().next().value;
+    if (oldest !== undefined) imageCache.delete(oldest);
+  }
+  imageCache.set(key, image);
+}
+
+async function fetchImage(url: string, minWidth = 0): Promise<Image | null> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const image = await loadImage(Buffer.from(await res.arrayBuffer()));
+    // YouTube 對不存在的 maxres 會回 404 + 120×90 的佔位圖,有時甚至是 200。
+    if (image.width < minWidth) return null;
+    return image;
+  } catch {
+    return null;
+  }
+}
+
+/** 封面:maxres → sd → hq。全失敗回 null,呼叫端畫佔位。 */
+export async function coverFor(track: Track): Promise<Image | null> {
+  const key = `cover:${track.id}`;
+  const cached = imageCache.get(key);
+  if (cached !== undefined) return cached;
+  const base = `https://i.ytimg.com/vi/${track.id}`;
+  const image =
+    (await fetchImage(`${base}/maxresdefault.jpg`, 640)) ??
+    (await fetchImage(`${base}/sddefault.jpg`, 400)) ??
+    (await fetchImage(`${base}/hqdefault.jpg`, 200)) ??
+    (await fetchImage(track.thumbnailUrl, 100));
+  remember(key, image);
+  return image;
+}
+
+export async function avatarFor(url: string): Promise<Image | null> {
+  if (!url) return null;
+  const key = `avatar:${url}`;
+  const cached = imageCache.get(key);
+  if (cached !== undefined) return cached;
+  const image = await fetchImage(url);
+  remember(key, image);
+  return image;
+}
+
+// ── 入口 ────────────────────────────────────────────────────────────────
+
+/** 畫一張卡片,回 WebP。封面 / 頭像抓不到就畫佔位,不會丟例外。 */
+export async function renderCard(
+  style: CardStyle,
+  input: CardInput,
+  log?: Logger,
+): Promise<Buffer> {
+  ensureFonts(log);
+  const [cover, avatar] = await Promise.all([
+    coverFor(input.track),
+    avatarFor(input.track.requestedBy.avatarUrl),
+  ]);
+  const canvas = createCanvas(CARD_WIDTH, CARD_HEIGHT);
+  const ctx = canvas.getContext('2d');
+  RENDERERS[style](ctx, input, cover, avatar);
+  return canvas.encode('webp', 88);
+}

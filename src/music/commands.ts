@@ -11,6 +11,7 @@ import {
   type APIActionRowComponent,
   type APIComponentInMessageActionRow,
   type APIEmbed,
+  type AttachmentBuilder,
   type ChatInputCommandInteraction,
   type GuildMember,
   type Message,
@@ -19,6 +20,7 @@ import {
 } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
+import { CARD_STYLE_LABEL, CARD_STYLES, isCardStyle } from './card.ts';
 import {
   COMPONENT_PREFIX,
   parseComponentId,
@@ -37,10 +39,20 @@ import { YtDlpError } from './ytdlp.ts';
 export const PREFIX = '!';
 
 type CommandName =
-  'play' | 'skip' | 'prev' | 'pause' | 'stop' | 'queue' | 'volume' | 'shuffle' | 'loop' | 'np';
+  | 'play'
+  | 'skip'
+  | 'prev'
+  | 'pause'
+  | 'stop'
+  | 'queue'
+  | 'volume'
+  | 'shuffle'
+  | 'loop'
+  | 'np'
+  | 'card';
 
 /** 會動到播放狀態、因此要檢查權限的那些。 */
-type ControlName = Exclude<CommandName, 'play' | 'queue' | 'np'>;
+type ControlName = Exclude<CommandName, 'play' | 'queue' | 'np' | 'card'>;
 
 const ALIASES: Readonly<Record<string, CommandName>> = {
   p: 'play',
@@ -67,6 +79,7 @@ const ALIASES: Readonly<Record<string, CommandName>> = {
   repeat: 'loop',
   np: 'np',
   now: 'np',
+  card: 'card',
 };
 
 export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
@@ -80,6 +93,7 @@ export const MUSIC_COMMAND_NAMES: ReadonlySet<string> = new Set<CommandName>([
   'shuffle',
   'loop',
   'np',
+  'card',
 ]);
 
 export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody[] {
@@ -102,6 +116,19 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
     { name: 'stop', description: '停止並離開語音頻道' },
     { name: 'queue', description: '看佇列' },
     { name: 'np', description: '現在在播什麼' },
+    {
+      name: 'card',
+      description: '這個伺服器的「正在播放」卡片樣板',
+      options: [
+        {
+          name: 'style',
+          description: '不給就顯示目前的樣板',
+          type: ApplicationCommandOptionType.String,
+          required: false,
+          choices: CARD_STYLES.map((style) => ({ name: CARD_STYLE_LABEL[style], value: style })),
+        },
+      ],
+    },
     {
       name: 'volume',
       description: `音量 ${VOLUME_MIN}–${VOLUME_MAX}(不給數字就顯示目前音量)`,
@@ -142,6 +169,7 @@ type Rows = readonly APIActionRowComponent<APIComponentInMessageActionRow>[];
 interface ReplyOptions {
   readonly ephemeral?: boolean;
   readonly components?: Rows;
+  readonly files?: readonly AttachmentBuilder[];
 }
 
 /** slash 與訊息兩種來源共用的回覆介面。 */
@@ -205,6 +233,10 @@ export class MusicCommands {
       const mode = interaction.options.getString('mode', false);
       if (mode) args.push(mode);
     }
+    if (name === 'card') {
+      const style = interaction.options.getString('style', false);
+      if (style) args.push(style);
+    }
 
     const ctx: CommandContext = {
       member,
@@ -214,13 +246,15 @@ export class MusicCommands {
       },
       async reply(embed, options) {
         const components = options?.components ?? [];
+        const files = options?.files ?? [];
         if (interaction.deferred || interaction.replied) {
-          await interaction.editReply({ embeds: [embed], components });
+          await interaction.editReply({ embeds: [embed], components, files });
           return;
         }
         await interaction.reply({
           embeds: [embed],
           components,
+          files,
           ...(options?.ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
         });
       },
@@ -250,6 +284,7 @@ export class MusicCommands {
         await message.reply({
           embeds: [embed],
           components: options?.components ?? [],
+          files: options?.files ?? [],
           allowedMentions: { repliedUser: false },
         });
       },
@@ -344,7 +379,12 @@ export class MusicCommands {
       return;
     }
     session.note(outcome.text);
-    await interaction.update(panelPayload(session));
+    const payload = await panelPayload(
+      session,
+      this.#manager.cardStyleOf(session.guildId),
+      this.#log,
+    );
+    await interaction.update({ ...payload, attachments: [] });
   }
 
   async #jump(
@@ -391,6 +431,9 @@ export class MusicCommands {
           return;
         case 'queue':
           await this.#queue(ctx);
+          return;
+        case 'card':
+          await this.#card(ctx, args);
           return;
         default:
           await this.#control(ctx, name, args);
@@ -442,8 +485,15 @@ export class MusicCommands {
       return;
     }
     // 直接把面板再貼一次(含按鈕),之後的更新仍然只編輯原本那一則。
-    const payload = panelPayload(session);
-    await ctx.reply(payload.embeds[0] as APIEmbed, { components: payload.components });
+    const payload = await panelPayload(
+      session,
+      this.#manager.cardStyleOf(session.guildId),
+      this.#log,
+    );
+    await ctx.reply(payload.embeds[0] as APIEmbed, {
+      components: payload.components,
+      files: payload.files,
+    });
   }
 
   async #queue(ctx: CommandContext): Promise<void> {
@@ -472,6 +522,42 @@ export class MusicCommands {
     await ctx.reply(infoEmbed(outcome.text, outcome.color), {
       ...(outcome.quiet ? { ephemeral: true } : {}),
     });
+  }
+
+  /** 卡片樣板:每個伺服器一個預設,存記憶體。 */
+  async #card(ctx: CommandContext, args: readonly string[]): Promise<void> {
+    const guildId = ctx.member.guild.id;
+    const requested = args[0]?.toLowerCase();
+    if (!requested) {
+      const current = this.#manager.cardStyleOf(guildId);
+      const list = CARD_STYLES.map(
+        (s) => `${s === current ? '▶' : '　'} \`${s}\` ${CARD_STYLE_LABEL[s]}`,
+      ).join('\n');
+      await ctx.reply(
+        infoEmbed(
+          `目前的卡片樣板:**${CARD_STYLE_LABEL[current]}**\n${list}\n用 \`/card\` 或 \`${PREFIX}card <樣板>\` 切換。`,
+        ),
+        { ephemeral: true },
+      );
+      return;
+    }
+    if (!isCardStyle(requested)) {
+      await ctx.reply(errorEmbed(`沒有這款樣板。可選:${CARD_STYLES.join(' / ')}`), {
+        ephemeral: true,
+      });
+      return;
+    }
+    const session = this.#manager.get(guildId);
+    if (session && !this.#manager.canControl(session, ctx.member)) {
+      await ctx.reply(errorEmbed('播放中只有同一語音頻道的人、點歌人或管理員能換樣板。'), {
+        ephemeral: true,
+      });
+      return;
+    }
+    this.#manager.setCardStyle(guildId, requested);
+    await ctx.reply(
+      infoEmbed(`🎨 ${ctx.member.displayName} 把卡片換成「${CARD_STYLE_LABEL[requested]}」`),
+    );
   }
 
   /**

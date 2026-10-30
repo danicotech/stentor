@@ -88,3 +88,18 @@ describe('music/ytdlp', () => {
     assert.equal(explainFailure(''), '取得影片資訊失敗');
   });
 });
+
+describe('music/card styles', () => {
+  test('樣板清單與標籤一一對應', async () => {
+    const { CARD_STYLES, CARD_STYLE_LABEL, isCardStyle, DEFAULT_CARD_STYLE } =
+      await import('../src/music/card.ts');
+    for (const style of CARD_STYLES) {
+      assert.ok(CARD_STYLE_LABEL[style].length > 0);
+      assert.equal(isCardStyle(style), true);
+    }
+    assert.equal(isCardStyle('nope'), false);
+    assert.ok(isCardStyle(DEFAULT_CARD_STYLE));
+    // Discord 的指令選項最多 25 個
+    assert.ok(CARD_STYLES.length <= 25);
+  });
+});

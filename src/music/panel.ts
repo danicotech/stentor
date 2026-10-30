@@ -7,9 +7,10 @@
 // 按鈕按下去的即時更新則由 commands.ts 透過 interaction.update 做,
 // 兩邊都用這裡的 panelPayload(),所以長相只有一份。
 
-import type { APIEmbed, Client } from 'discord.js';
+import { AttachmentBuilder, type APIEmbed, type Client } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
+import { CARD_FILENAME, renderCard, type CardStyle } from './card.ts';
 import { panelComponents } from './components.ts';
 import { COLOR, errorEmbed, formatDuration, loopLabel, trackLink } from './embeds.ts';
 import type { MusicManager } from './manager.ts';
@@ -44,7 +45,11 @@ export function progressBar(elapsedMs: number, totalMs: number): string {
   return `${bar}\n\`${formatDuration(elapsedMs)} / ${formatDuration(totalMs)}\``;
 }
 
-export function nowPlayingEmbed(session: GuildSession): APIEmbed {
+/**
+ * 面板的 embed。有卡片時文字只留卡片上沒有的(接下來、誰按了什麼),
+ * 沒卡片(畫圖失敗)時退回純文字版,進度條、音量都寫在 embed 裡。
+ */
+export function nowPlayingEmbed(session: GuildSession, withCard = false): APIEmbed {
   const track = session.current;
   if (!track) {
     return {
@@ -55,6 +60,26 @@ export function nowPlayingEmbed(session: GuildSession): APIEmbed {
     };
   }
   const next = session.queue[0];
+  if (withCard) {
+    return {
+      color: session.paused ? COLOR.paused : COLOR.playing,
+      author: {
+        name: `${track.requestedBy.name} 點的歌`,
+        icon_url: track.requestedBy.avatarUrl,
+      },
+      title: (session.paused ? '⏸ ' : '▶ ') + track.title,
+      url: track.url,
+      image: { url: `attachment://${CARD_FILENAME}` },
+      fields: [
+        {
+          name: `接下來(${session.queue.length} 首)`,
+          value: next ? `${trackLink(next)} · ${next.requestedBy.name}` : '佇列是空的',
+          inline: false,
+        },
+      ],
+      ...(session.lastAction ? { footer: { text: session.lastAction } } : {}),
+    };
+  }
   const description = [
     track.uploader ? `**${track.uploader}**` : null,
     progressBar(session.elapsedMs, track.durationMs),
@@ -85,8 +110,45 @@ export function nowPlayingEmbed(session: GuildSession): APIEmbed {
   };
 }
 
-export function panelPayload(session: GuildSession) {
-  return { embeds: [nowPlayingEmbed(session)], components: panelComponents(session) };
+export interface PanelPayload {
+  readonly embeds: APIEmbed[];
+  readonly components: ReturnType<typeof panelComponents>;
+  readonly files: AttachmentBuilder[];
+}
+
+/** 畫卡片要抓封面與頭像,所以是 async;畫不出來就退回純文字 embed。 */
+export async function panelPayload(
+  session: GuildSession,
+  style: CardStyle,
+  log?: Logger,
+): Promise<PanelPayload> {
+  const components = panelComponents(session);
+  const track = session.current;
+  if (!track) return { embeds: [nowPlayingEmbed(session)], components, files: [] };
+  try {
+    const image = await renderCard(
+      style,
+      {
+        track,
+        elapsedMs: session.elapsedMs,
+        paused: session.paused,
+        volume: session.volume,
+        queueLength: session.queue.length,
+        loop: session.loop,
+      },
+      log,
+    );
+    return {
+      embeds: [nowPlayingEmbed(session, true)],
+      components,
+      files: [new AttachmentBuilder(image, { name: CARD_FILENAME })],
+    };
+  } catch (err) {
+    log?.warn('卡片畫不出來,退回文字面板', {
+      error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+    });
+    return { embeds: [nowPlayingEmbed(session)], components, files: [] };
+  }
 }
 
 export class MusicPanel {
@@ -138,11 +200,16 @@ export class MusicPanel {
     if (session.destroyed) return;
     const channel = await this.#textChannel(session);
     if (!channel) return;
-    const payload = panelPayload(session);
+    const payload = await panelPayload(
+      session,
+      this.#manager.cardStyleOf(session.guildId),
+      this.#log,
+    );
+    if (session.destroyed) return;
 
     try {
       if (session.panelMessageId) {
-        await channel.messages.edit(session.panelMessageId, payload);
+        await channel.messages.edit(session.panelMessageId, { ...payload, attachments: [] });
         return;
       }
     } catch (err) {

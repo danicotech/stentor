@@ -12,6 +12,7 @@ import {
 import { EventEmitter } from 'node:events';
 
 import type { Logger } from '../shared/log.ts';
+import { DEFAULT_CARD_STYLE, type CardStyle } from './card.ts';
 import { GuildSession, type EndReason } from './session.ts';
 import type { Requester, Track } from './types.ts';
 import type { YtDlp } from './ytdlp.ts';
@@ -58,6 +59,8 @@ export function humanCountOf(channel: VoiceBasedChannel): number {
 
 export class MusicManager extends EventEmitter<ManagerEvents> {
   readonly #sessions = new Map<string, GuildSession>();
+  /** 每個伺服器的卡片樣板。存記憶體,重啟回預設(grill Q9)。 */
+  readonly #cardStyles = new Map<string, CardStyle>();
   readonly #ytdlp: YtDlp;
   readonly #idleLeaveMs: number;
   readonly #log: Logger;
@@ -79,6 +82,16 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
 
   sessions(): Iterable<GuildSession> {
     return this.#sessions.values();
+  }
+
+  cardStyleOf(guildId: string): CardStyle {
+    return this.#cardStyles.get(guildId) ?? DEFAULT_CARD_STYLE;
+  }
+
+  setCardStyle(guildId: string, style: CardStyle): void {
+    this.#cardStyles.set(guildId, style);
+    const session = this.#sessions.get(guildId);
+    if (session) session.emit('change');
   }
 
   /**
