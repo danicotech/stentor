@@ -56,7 +56,38 @@ export interface SessionOptions {
   readonly idleLeaveMs: number;
   /** 進頻道當下、不含 bot 的人數。 */
   readonly humanCount: number;
+  /** 進頻道當下、不含 bot 的成員 id(輪流點歌時用來判斷點歌人還在不在)。 */
+  readonly humanIds?: readonly string[];
   readonly log: Logger;
+}
+
+/**
+ * 輪流規則的核心:在 queue 裡挑下一首的索引。
+ * 1. 只看點歌人還在語音頻道裡的歌(present 為空代表不知道,全都算在)
+ * 2. 給最久沒輪到的人(從沒輪到過的最優先);同一人取他最早點的那首
+ * 3. 在場的人都沒歌 → 退回看全部
+ */
+function pickNext(
+  queue: readonly Track[],
+  turns: ReadonlyMap<string, number>,
+  present: ReadonlySet<string>,
+): number {
+  const choose = (filterPresent: boolean): number => {
+    let best = -1;
+    let bestTurn = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < queue.length; i += 1) {
+      const id = (queue[i] as Track).requestedBy.id;
+      if (filterPresent && present.size > 0 && !present.has(id)) continue;
+      const turn = turns.get(id) ?? -1;
+      if (turn < bestTurn) {
+        best = i;
+        bestTurn = turn;
+      }
+    }
+    return best;
+  };
+  const picked = choose(true);
+  return picked >= 0 ? picked : choose(false);
 }
 
 const CONNECT_TIMEOUT_MS = 20_000;
@@ -94,6 +125,15 @@ export class GuildSession extends EventEmitter<SessionEvents> {
   #prefetch: { readonly track: Track; readonly opened: OpenStream } | null = null;
   #prefetchTimer: NodeJS.Timeout | null = null;
   #humans: number;
+  /** 目前在語音頻道裡的人(不含 bot)。空集合代表「不知道」,那就不過濾。 */
+  #presentIds = new Set<string>();
+  /**
+   * 公平輪流(2026-10-31 使用者規則):每個人的歌算在自己的清單上,一首播完就換
+   * 下一位。實作:記每個點歌人上一次輪到的序號,下一首永遠給「最久沒輪到」的人,
+   * 同一人的歌維持點歌順序;點歌人不在語音頻道時先跳過他,其他人都沒歌才回頭播。
+   */
+  readonly #lastTurn = new Map<string, number>();
+  #turnCounter = 0;
   #idleTimer: NodeJS.Timeout | null = null;
   #destroyed = false;
   /** 我們自己叫 player.stop() 時設上,讓 Idle 事件知道這不是「播完了」。 */
@@ -108,6 +148,7 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     this.#ytdlp = options.ytdlp;
     this.#idleLeaveMs = options.idleLeaveMs;
     this.#humans = options.humanCount;
+    if (options.humanIds) this.#presentIds = new Set(options.humanIds);
     this.#log = options.log.child({ component: 'music', guild_id: options.guildId });
 
     this.#player = createAudioPlayer({
@@ -175,11 +216,12 @@ export class GuildSession extends EventEmitter<SessionEvents> {
    * 規則(2026-10-31):bot 無條件跟著點歌的人走,不管它現在在哪個頻道、
    * 有沒有在播。舞台頻道也一樣,發言權由 manager 在搬完之後處理。
    */
-  async moveTo(channelId: string, humanCount: number): Promise<void> {
+  async moveTo(channelId: string, humanCount: number, humanIds?: readonly string[]): Promise<void> {
     if (this.#destroyed || this.voiceChannelId === channelId) return;
     this.#connection.rejoin({ ...this.#connection.joinConfig, channelId });
     await entersState(this.#connection, VoiceConnectionStatus.Ready, CONNECT_TIMEOUT_MS);
     this.#humans = humanCount;
+    if (humanIds) this.#presentIds = new Set(humanIds);
     this.#reviewIdle();
     this.emit('change');
   }
@@ -214,7 +256,8 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     }
     this.emit('change');
     this.#reviewIdle();
-    return this.queue.length - tracks.length + 1;
+    const first = tracks[0] as Track;
+    return this.playOrder().indexOf(first) + 1;
   }
 
   /** 跳到下一首。沒有在播就回 false。 */
@@ -283,20 +326,43 @@ export class GuildSession extends EventEmitter<SessionEvents> {
 
   /** 佇列裡拿掉第 n 首(1 起算)。 */
   removeAt(position: number): Track | null {
-    const [removed] = this.queue.splice(position - 1, 1);
-    if (!removed) return null;
+    const target = this.playOrder()[position - 1];
+    if (!target) return null;
+    const index = this.queue.indexOf(target);
+    if (index >= 0) this.queue.splice(index, 1);
     this.emit('change');
-    return removed;
+    return target;
   }
 
-  /** 跳到佇列裡的第 n 首(1 起算),前面的直接丟掉。 */
+  /** 直接播播放順序裡的第 n 首(1 起算);其他歌留在佇列裡,輪到再播。 */
   jumpTo(position: number): Track | null {
-    const target = this.queue[position - 1];
+    const target = this.playOrder()[position - 1];
     if (!target) return null;
-    const skipped = this.queue.splice(0, position - 1);
-    for (const t of skipped) this.#pushHistory(t);
-    this.#advance('skip');
+    const index = this.queue.indexOf(target);
+    if (index >= 0) this.queue.splice(index, 1);
+    if (this.current) this.#pushHistory(this.current);
+    this.#play(target);
     return target;
+  }
+
+  /**
+   * 實際的播放順序(輪流規則算出來的),給佇列檢視與「接下來」用。
+   * 不改任何狀態:在副本上模擬。500 首是 O(n²),幾毫秒的事。
+   */
+  playOrder(): Track[] {
+    const remaining = [...this.queue];
+    const turns = new Map(this.#lastTurn);
+    let counter = this.#turnCounter;
+    const order: Track[] = [];
+    while (remaining.length > 0) {
+      const index = pickNext(remaining, turns, this.#presentIds);
+      const [track] = remaining.splice(index, 1);
+      if (!track) break;
+      counter += 1;
+      turns.set(track.requestedBy.id, counter);
+      order.push(track);
+    }
+    return order;
   }
 
   clearQueue(): number {
@@ -313,8 +379,13 @@ export class GuildSession extends EventEmitter<SessionEvents> {
   }
 
   /** 語音頻道人數變了(不含 bot)。0 就開始倒數離開。 */
-  updateHumans(count: number): void {
+  updateHumans(count: number, ids?: readonly string[]): void {
     this.#humans = count;
+    if (ids) {
+      this.#presentIds = new Set(ids);
+      // 誰在不在會改變「下一首是誰」
+      this.emit('change');
+    }
     this.#reviewIdle();
   }
 
@@ -363,7 +434,9 @@ export class GuildSession extends EventEmitter<SessionEvents> {
       if (this.loop === 'all' && !this.#currentFailed) this.queue.push(finished);
     }
 
-    const next = this.queue.shift();
+    const nextIndex =
+      this.queue.length > 0 ? pickNext(this.queue, this.#lastTurn, this.#presentIds) : -1;
+    const next = nextIndex >= 0 ? this.queue.splice(nextIndex, 1)[0] : undefined;
     if (!next) {
       this.current = null;
       this.#stopStream();
@@ -396,6 +469,8 @@ export class GuildSession extends EventEmitter<SessionEvents> {
     resource.volume?.setVolume(this.volume / 100);
     this.#resource = resource;
     this.current = track;
+    this.#turnCounter += 1;
+    this.#lastTurn.set(track.requestedBy.id, this.#turnCounter);
     // 換歌時如果本來是暫停的,先讓 player 知道新資源,再維持暫停會讓人困惑;
     // 使用者的直覺是「換了一首就該播」,所以一律從播放狀態開始。
     this.#player.play(resource);
@@ -430,7 +505,8 @@ export class GuildSession extends EventEmitter<SessionEvents> {
   /** 接下來會播誰:單曲循環就是自己,否則是佇列第一首。 */
   #upcoming(): Track | null {
     if (this.loop === 'one' && this.current) return this.current;
-    return this.queue[0] ?? null;
+    if (this.queue.length === 0) return null;
+    return this.queue[pickNext(this.queue, this.#lastTurn, this.#presentIds)] ?? null;
   }
 
   /**

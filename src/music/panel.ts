@@ -24,7 +24,7 @@ import {
 } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
-import { CARD_FILENAME, renderCard, type CardStyle } from './card.ts';
+import { CARD_FILENAME, renderCard, resolveCardStyle, type CardChoice } from './card.ts';
 import { panelComponents } from './components.ts';
 import { COLOR, errorEmbed, formatDuration, loopLabel, trackLink } from './embeds.ts';
 import type { MusicManager } from './manager.ts';
@@ -90,7 +90,7 @@ export function noticePayload(content: string, accent: number = COLOR.neutral): 
  */
 export async function panelPayload(
   session: GuildSession,
-  style: CardStyle,
+  choice: CardChoice,
   log?: Logger,
 ): Promise<PanelPayload> {
   const track = session.current;
@@ -113,7 +113,7 @@ export async function panelPayload(
   }
 
   const accent = session.paused ? COLOR.paused : COLOR.playing;
-  const next = session.queue[0];
+  const next = session.playOrder()[0];
   const header = text(
     [
       `### ${session.paused ? '⏸' : '▶'} ${trackLink(track)}`,
@@ -139,7 +139,7 @@ export async function panelPayload(
   let media: APIContainerComponent['components'];
   try {
     const image = await renderCard(
-      style,
+      resolveCardStyle(choice, track.id),
       {
         track,
         elapsedMs: session.elapsedMs,

@@ -268,7 +268,7 @@ function drawContent(
   ctx.shadowBlur = 10;
   ctx.shadowOffsetY = 2;
   drawTitleBlock(ctx, input, tx, 136, 600, {
-    titleSize: 46,
+    titleSize: 42,
     titleColor: colors.title,
     subColor: colors.sub,
   });

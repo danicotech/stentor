@@ -13,7 +13,7 @@ import {
 import { EventEmitter } from 'node:events';
 
 import type { Logger } from '../shared/log.ts';
-import { DEFAULT_CARD_STYLE, type CardStyle } from './card.ts';
+import { DEFAULT_CARD_CHOICE, type CardChoice } from './card.ts';
 import { GuildSession, type EndReason } from './session.ts';
 import type { Requester, Track } from './types.ts';
 import type { YtDlp } from './ytdlp.ts';
@@ -58,10 +58,14 @@ export function humanCountOf(channel: VoiceBasedChannel): number {
   return channel.members.filter((m) => !m.user.bot).size;
 }
 
+export function humanIdsOf(channel: VoiceBasedChannel): string[] {
+  return channel.members.filter((m) => !m.user.bot).map((m) => m.id);
+}
+
 export class MusicManager extends EventEmitter<ManagerEvents> {
   readonly #sessions = new Map<string, GuildSession>();
   /** 每個伺服器的卡片樣板。存記憶體,重啟回預設(grill Q9)。 */
-  readonly #cardStyles = new Map<string, CardStyle>();
+  readonly #cardStyles = new Map<string, CardChoice>();
   readonly #ytdlp: YtDlp;
   readonly #idleLeaveMs: number;
   readonly #log: Logger;
@@ -85,11 +89,11 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
     return this.#sessions.values();
   }
 
-  cardStyleOf(guildId: string): CardStyle {
-    return this.#cardStyles.get(guildId) ?? DEFAULT_CARD_STYLE;
+  cardStyleOf(guildId: string): CardChoice {
+    return this.#cardStyles.get(guildId) ?? DEFAULT_CARD_CHOICE;
   }
 
-  setCardStyle(guildId: string, style: CardStyle): void {
+  setCardStyle(guildId: string, style: CardChoice): void {
     this.#cardStyles.set(guildId, style);
     const session = this.#sessions.get(guildId);
     if (session) session.emit('change');
@@ -132,7 +136,7 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
     if (!session) return;
     const channel = guild.channels.cache.get(session.voiceChannelId);
     if (!channel || !channel.isVoiceBased()) return;
-    session.updateHumans(humanCountOf(channel));
+    session.updateHumans(humanCountOf(channel), humanIdsOf(channel));
   }
 
   destroyAll(): void {
@@ -147,7 +151,11 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
       if (existing.voiceChannelId !== request.voiceChannel.id) {
         // 無條件跟著點歌的人走(2026-10-31):正在播也搬,佇列不動。
         try {
-          await existing.moveTo(request.voiceChannel.id, humanCountOf(request.voiceChannel));
+          await existing.moveTo(
+            request.voiceChannel.id,
+            humanCountOf(request.voiceChannel),
+            humanIdsOf(request.voiceChannel),
+          );
         } catch (err) {
           this.#log.warn('搬到新語音頻道失敗', {
             guild_id: request.guild.id,
@@ -168,6 +176,7 @@ export class MusicManager extends EventEmitter<ManagerEvents> {
       ytdlp: this.#ytdlp,
       idleLeaveMs: this.#idleLeaveMs,
       humanCount: humanCountOf(request.voiceChannel),
+      humanIds: humanIdsOf(request.voiceChannel),
       log: this.#log,
     });
     this.#sessions.set(request.guild.id, session);

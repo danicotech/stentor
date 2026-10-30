@@ -95,7 +95,8 @@ export function queueEmbed(session: GuildSession, page = 1): APIEmbed {
     );
   }
   const start = (current - 1) * QUEUE_PAGE_SIZE;
-  const shown = session.queue.slice(start, start + QUEUE_PAGE_SIZE);
+  // 依輪流規則算出來的實際順序,不是點歌的先後
+  const shown = session.playOrder().slice(start, start + QUEUE_PAGE_SIZE);
   if (shown.length === 0) {
     lines.push(session.current ? '佇列是空的,播完這首就休息。' : '什麼都沒在播。');
   } else {

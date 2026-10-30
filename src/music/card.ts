@@ -17,7 +17,32 @@ import type { Track } from './types.ts';
 export { CARD_STYLE_LABEL, CARD_STYLES, type CardStyle } from './card-styles.ts';
 export { CARD_HEIGHT, CARD_WIDTH, type CardInput } from './card-draw.ts';
 
-export const DEFAULT_CARD_STYLE: CardStyle = 'vinyl';
+/** 伺服器可以選一款固定的,或 'random':每首歌換一款(2026-10-31 使用者要求,預設)。 */
+export type CardChoice = CardStyle | 'random';
+export const DEFAULT_CARD_CHOICE: CardChoice = 'random';
+export const CARD_CHOICES: readonly CardChoice[] = ['random', ...CARD_STYLES];
+
+export function cardChoiceLabel(choice: CardChoice): string {
+  return choice === 'random' ? '每首隨機' : CARD_STYLE_LABEL[choice];
+}
+
+export function isCardChoice(value: string): value is CardChoice {
+  return value === 'random' || isCardStyle(value);
+}
+
+/**
+ * 'random' 用曲目 id 決定樣板:同一首重畫(進度條更新)時不會跳來跳去,
+ * 下一首才換。
+ */
+export function resolveCardStyle(choice: CardChoice, seed: string): CardStyle {
+  if (choice !== 'random') return choice;
+  let h = 2166136261;
+  for (const ch of seed) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return CARD_STYLES[h % CARD_STYLES.length] as CardStyle;
+}
 /** 附件檔名;embed 用 attachment://<這個> 引用。 */
 export const CARD_FILENAME = 'now-playing.webp';
 

@@ -106,15 +106,26 @@ describe('music/ytdlp', () => {
 
 describe('music/card styles', () => {
   test('樣板清單與標籤一一對應', async () => {
-    const { CARD_STYLES, CARD_STYLE_LABEL, isCardStyle, DEFAULT_CARD_STYLE } =
+    const { CARD_STYLES, CARD_STYLE_LABEL, isCardStyle, isCardChoice, DEFAULT_CARD_CHOICE } =
       await import('../src/music/card.ts');
     for (const style of CARD_STYLES) {
       assert.ok(CARD_STYLE_LABEL[style].length > 0);
       assert.equal(isCardStyle(style), true);
+      assert.equal(isCardChoice(style), true);
     }
     assert.equal(isCardStyle('nope'), false);
-    assert.ok(isCardStyle(DEFAULT_CARD_STYLE));
-    // Discord 的指令選項最多 25 個
-    assert.ok(CARD_STYLES.length <= 25);
+    assert.equal(isCardChoice('random'), true);
+    assert.ok(isCardChoice(DEFAULT_CARD_CHOICE));
+    // Discord 的指令選項最多 25 個(含 random)
+    assert.ok(CARD_STYLES.length + 1 <= 25);
+  });
+
+  test('random 依曲目 id 固定,換曲才換款', async () => {
+    const { CARD_STYLES, resolveCardStyle } = await import('../src/music/card.ts');
+    assert.equal(resolveCardStyle('random', 'abc'), resolveCardStyle('random', 'abc'));
+    assert.equal(resolveCardStyle('vinyl', 'abc'), 'vinyl');
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i += 1) seen.add(resolveCardStyle('random', `id-${i}`));
+    assert.equal(seen.size, CARD_STYLES.length);
   });
 });

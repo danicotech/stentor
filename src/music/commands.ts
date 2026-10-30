@@ -20,7 +20,7 @@ import {
 } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
-import { CARD_STYLE_LABEL, CARD_STYLES, isCardStyle } from './card.ts';
+import { CARD_CHOICES, cardChoiceLabel, isCardChoice } from './card.ts';
 import {
   COMPONENT_PREFIX,
   parseComponentId,
@@ -155,7 +155,7 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
           description: '不給就顯示目前的樣板',
           type: ApplicationCommandOptionType.String,
           required: false,
-          choices: CARD_STYLES.map((style) => ({ name: CARD_STYLE_LABEL[style], value: style })),
+          choices: CARD_CHOICES.map((c) => ({ name: cardChoiceLabel(c), value: c })),
         },
       ],
     },
@@ -642,19 +642,19 @@ export class MusicCommands {
     const requested = args[0]?.toLowerCase();
     if (!requested) {
       const current = this.#manager.cardStyleOf(guildId);
-      const list = CARD_STYLES.map(
-        (s) => `${s === current ? '▶' : '　'} \`${s}\` ${CARD_STYLE_LABEL[s]}`,
+      const list = CARD_CHOICES.map(
+        (c) => `${c === current ? '▶' : '　'} \`${c}\` ${cardChoiceLabel(c)}`,
       ).join('\n');
       await ctx.reply(
         infoEmbed(
-          `目前的卡片樣板:**${CARD_STYLE_LABEL[current]}**\n${list}\n用 \`/card\` 或 \`${PREFIX}card <樣板>\` 切換。`,
+          `目前的卡片樣板:**${cardChoiceLabel(current)}**\n${list}\n用 \`/card\` 或 \`${PREFIX}card <樣板>\` 切換。`,
         ),
         { ephemeral: true },
       );
       return;
     }
-    if (!isCardStyle(requested)) {
-      await ctx.reply(errorEmbed(`沒有這款樣板。可選:${CARD_STYLES.join(' / ')}`), {
+    if (!isCardChoice(requested)) {
+      await ctx.reply(errorEmbed(`沒有這款樣板。可選:${CARD_CHOICES.join(' / ')}`), {
         ephemeral: true,
       });
       return;
@@ -668,7 +668,7 @@ export class MusicCommands {
     }
     this.#manager.setCardStyle(guildId, requested);
     await ctx.reply(
-      infoEmbed(`🎨 ${ctx.member.displayName} 把卡片換成「${CARD_STYLE_LABEL[requested]}」`),
+      infoEmbed(`🎨 ${ctx.member.displayName} 把卡片換成「${cardChoiceLabel(requested)}」`),
     );
   }
 
