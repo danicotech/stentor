@@ -102,9 +102,13 @@ export function queueEmbed(session: GuildSession, page = 1): APIEmbed {
     lines.push(session.current ? '佇列是空的,播完這首就休息。' : '什麼都沒在播。');
   } else {
     const width = String(session.queue.length).length;
+    // 整頁都是同一個人點的歌時,名字寫一次就好,每行才不會因為太長而換行
+    const requesters = new Set(shown.map((t) => t.requestedBy.id));
+    const sameRequester = requesters.size === 1 ? (shown[0] as Track).requestedBy.name : null;
+    if (sameRequester) lines.push(`-# 以下都是 ${sameRequester} 點的`);
     shown.forEach((t, i) => {
       lines.push(
-        `\`${String(start + i + 1).padStart(width, ' ')}\` [${safeTitle(shortTitle(t.title))}](${t.url}) · ${formatDuration(t.durationMs)} · ${t.requestedBy.name}`,
+        `\`${String(start + i + 1).padStart(width, ' ')}\` [${safeTitle(shortTitle(t.title))}](${t.url}) · ${formatDuration(t.durationMs)}${sameRequester ? '' : ` · ${t.requestedBy.name}`}`,
       );
     });
   }
