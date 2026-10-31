@@ -828,15 +828,16 @@ export class PlaylistCommands {
     await interaction.editReply({ embeds: view.embeds, components: view.components });
   }
 
-  /** 依目前在哪一層重畫(第一層按鈕作用在記住的歌單上,做完留在第一層)。 */
+  /** 回到按下按鈕時所在的那一層重畫(兩層都有改名 / 排進佇列 / 存這首)。 */
   async #refresh(member: GuildMember, notice: APIEmbed): Promise<PanelView> {
-    return this.#panel.overview(member, notice);
+    return this.#currentView(member, notice);
   }
 
-  /** 錯誤時要疊回去的那一層:有記住歌單就是第二層,否則第一層。 */
+  /** 目前那一層;第二層的歌單已經不在了就退回第一層。 */
   async #currentView(member: GuildMember, notice: APIEmbed): Promise<PanelView> {
     const s = this.#panel.state(member);
-    return s.playlistId ? this.#panel.detail(member, notice) : this.#panel.overview(member, notice);
+    if (s.layer === 'detail' && s.playlistId) return this.#panel.detail(member, notice);
+    return this.#panel.overview(member, notice);
   }
 
   /** 第二層勾選的位置;exact 給了就要剛好那麼多首。 */

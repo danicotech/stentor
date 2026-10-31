@@ -97,6 +97,8 @@ export function parseModalId(customId: string): ModalAction | null {
 
 interface PanelState {
   playlistId: string | null;
+  /** 最後畫的是哪一層:做完動作要回到同一層(在第二層改名不該被丟回第一層)。 */
+  layer: 'overview' | 'detail';
   page: number;
   /** 第二層勾選的位置(1 起算)。 */
   selected: number[];
@@ -136,7 +138,14 @@ export class PlaylistPanel {
     const now = Date.now();
     let s = this.#states.get(key);
     if (!s || now - s.touchedAt > STATE_TTL_MS) {
-      s = { playlistId: null, page: 1, selected: [], pendingSave: [], touchedAt: now };
+      s = {
+        playlistId: null,
+        layer: 'overview',
+        page: 1,
+        selected: [],
+        pendingSave: [],
+        touchedAt: now,
+      };
       this.#states.set(key, s);
       this.#sweep(now);
     }
@@ -339,6 +348,7 @@ export class PlaylistPanel {
 
   async overview(member: GuildMember, notice?: APIEmbed): Promise<PanelView> {
     const s = this.state(member);
+    s.layer = 'overview';
     const lists = await this.playlists(member);
     if (s.playlistId && !lists.some((p) => p.publicId === s.playlistId)) s.playlistId = null;
     const picked = lists.find((p) => p.publicId === s.playlistId) ?? null;
@@ -383,7 +393,6 @@ export class PlaylistPanel {
                 `${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
                 LIMITS.selectOptionDescription,
               ),
-              default: p.publicId === picked?.publicId,
             })),
           },
         ],
@@ -408,6 +417,7 @@ export class PlaylistPanel {
 
   async detail(member: GuildMember, notice?: APIEmbed): Promise<PanelView> {
     const s = this.state(member);
+    s.layer = 'detail';
     const playlist = await this.current(member);
     const tracks = await this.tracks(member, playlist.publicId);
     const pages = Math.max(1, Math.ceil(tracks.length / PANEL_PAGE_SIZE));
