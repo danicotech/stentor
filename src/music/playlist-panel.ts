@@ -418,9 +418,10 @@ export class PlaylistPanel {
     const playing = this.#manager.get(member.guild.id)?.current ?? null;
 
     const width = String(tracks.length).length;
+    // 標題截到 60 字:hestia 允許 200 字,25 行不截會超過 embed description 的 4096
     const lines = pageTracks.map(
       (t) =>
-        `${s.selected.includes(t.position) ? '☑' : '▫'} \`${String(t.position).padStart(width, ' ')}\` [${t.title.replace(/[[\]]/g, '')}](https://www.youtube.com/watch?v=${t.sourceId}) · ${formatDuration(Number(t.durationMs))}`,
+        `${s.selected.includes(t.position) ? '☑' : '▫'} \`${String(t.position).padStart(width, ' ')}\` [${clamp(t.title.replace(/[[\]]/g, ''), 60)}](https://www.youtube.com/watch?v=${t.sourceId}) · ${formatDuration(Number(t.durationMs))}`,
     );
     const embed: APIEmbed = {
       color: COLOR.neutral,
@@ -503,7 +504,8 @@ export class PlaylistPanel {
     };
   }
 
-  confirmClear(lists: readonly MusicPlaylist[]): PanelView {
+  /** ownerId:只有發起的人能按「全部刪掉」。`!pl clear` 的確認訊息是公開的,別人按了不能刪到自己的歌單。 */
+  confirmClear(lists: readonly MusicPlaylist[], ownerId: string): PanelView {
     return {
       embeds: [
         {
@@ -516,7 +518,7 @@ export class PlaylistPanel {
       ],
       components: [
         row([
-          button(PANEL_IDS.clear, '🧹', '全部刪掉', ButtonStyle.Danger, false, 'ok'),
+          button(PANEL_IDS.clear, '🧹', '全部刪掉', ButtonStyle.Danger, false, ownerId),
           button(PANEL_IDS.back, '↩', '取消', ButtonStyle.Secondary),
         ]),
       ],

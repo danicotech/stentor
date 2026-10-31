@@ -247,6 +247,13 @@ export class PlaylistCommands {
     try {
       switch (sub) {
         case 'panel': {
+          if (!ctx.ephemeralCapable) {
+            // `!` 指令的回覆是公開的;面板貼出來別人也能按。改請他走只有自己看得到的入口。
+            await ctx.reply(
+              infoEmbed('歌單管理面板只有你自己看得到:用 `/playlist` 或按播放面板的 📂 我的歌單。'),
+            );
+            return;
+          }
           const view = await this.#panel.overview(member);
           await ctx.reply(view.embeds[0] as APIEmbed, {
             ephemeral: true,
@@ -405,7 +412,7 @@ export class PlaylistCommands {
             await ctx.reply(infoEmbed('你沒有任何歌單。'), { ephemeral: true });
             return;
           }
-          const view = this.#panel.confirmClear(lists);
+          const view = this.#panel.confirmClear(lists, member.id);
           await ctx.reply(view.embeds[0] as APIEmbed, {
             ephemeral: true,
             components: view.components,
@@ -523,10 +530,17 @@ export class PlaylistCommands {
           return;
         }
         case PANEL_IDS.clear: {
-          if (parsed.arg !== 'ok') {
+          if (!parsed.arg) {
             const lists = await this.#panel.playlists(member);
             if (lists.length === 0) throw new MusicError('你沒有任何歌單。');
-            await interaction.update(this.#panel.confirmClear(lists));
+            await interaction.update(this.#panel.confirmClear(lists, member.id));
+            return;
+          }
+          if (parsed.arg !== member.id) {
+            await interaction.reply({
+              embeds: [errorEmbed('這是別人的確認,只有發起的人能按。')],
+              flags: MessageFlags.Ephemeral,
+            });
             return;
           }
           await interaction.deferUpdate();
@@ -819,6 +833,12 @@ export class PlaylistCommands {
     return this.#panel.overview(member, notice);
   }
 
+  /** 錯誤時要疊回去的那一層:有記住歌單就是第二層,否則第一層。 */
+  async #currentView(member: GuildMember, notice: APIEmbed): Promise<PanelView> {
+    const s = this.#panel.state(member);
+    return s.playlistId ? this.#panel.detail(member, notice) : this.#panel.overview(member, notice);
+  }
+
   /** 第二層勾選的位置;exact 給了就要剛好那麼多首。 */
   #picked(state: { selected: number[] }, exact?: number): number[] {
     if (state.selected.length === 0) throw new MusicError('先在下拉勾選歌曲。');
@@ -905,6 +925,17 @@ export class PlaylistCommands {
 
   /** 面板 / 彈窗互動的錯誤:已經回過就 editReply,否則 update / reply。 */
   async #reportInteraction(err: unknown, interaction: PanelInteraction): Promise<void> {
+    // 使用者層級的錯誤(先進語音、先勾歌……)留在面板上讓他繼續操作,不把按鈕清掉。
+    // 已經 defer / update 過才這麼做:還沒回覆的互動 update 成面板會把原訊息(例如佇列)蓋掉。
+    if (err instanceof MusicError && (interaction.deferred || interaction.replied)) {
+      const view = await this.#currentView(interaction.member, errorEmbed(err.message)).catch(
+        () => null,
+      );
+      if (view) {
+        await this.#show(interaction, view).catch(() => undefined);
+        return;
+      }
+    }
     await this.#report(
       err,
       interaction.member,
