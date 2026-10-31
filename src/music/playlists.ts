@@ -410,6 +410,13 @@ export class PlaylistCommands {
           return;
         }
         case 'clear': {
+          if (!ctx.ephemeralCapable) {
+            // 公開訊息上的確認 / 取消按鈕別人也按得到;刪全部只走只有自己看得到的入口。
+            await ctx.reply(
+              infoEmbed('刪掉全部歌單請用 `/playlist clear`,或按播放面板的 📂 我的歌單。'),
+            );
+            return;
+          }
           const lists = await this.#panel.playlists(member);
           if (lists.length === 0) {
             await ctx.reply(infoEmbed('你沒有任何歌單。'), { ephemeral: true });
@@ -940,10 +947,14 @@ export class PlaylistCommands {
   /** 面板 / 彈窗互動的錯誤:已經回過就 editReply,否則 update / reply。 */
   async #reportInteraction(err: unknown, interaction: PanelInteraction): Promise<void> {
     // 使用者層級的錯誤(先進語音、先勾歌……)留在面板上讓他繼續操作,不把按鈕清掉。
-    // 已經 defer / update 過才這麼做:還沒回覆的互動 update 成面板會把原訊息(例如佇列)蓋掉。
     // 從佇列存歌那則不是管理面板(panelLayerOf 回 null),錯誤照一般方式回。
     const layer = panelLayerOf(interaction.customId);
-    if (err instanceof MusicError && layer && (interaction.deferred || interaction.replied)) {
+    if (err instanceof MusicError && layer) {
+      // 會開彈窗的按鈕(搬動、抽換、插入、改名)在 showModal 之前出錯時還沒回覆過:
+      // 先 defer 再疊回面板,否則整則面板會被換成沒有按鈕的錯誤訊息。
+      if (!interaction.deferred && !interaction.replied && interaction.isMessageComponent()) {
+        await interaction.deferUpdate().catch(() => undefined);
+      }
       const view = await this.#viewOf(interaction.member, errorEmbed(err.message), layer).catch(
         () => null,
       );
