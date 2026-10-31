@@ -9,6 +9,7 @@ import { formatDuration } from '../src/music/embeds.ts';
 import { progressBar } from '../src/music/panel.ts';
 import {
   panelId,
+  panelLayerOf,
   parseModalId,
   parsePosition,
   playlistSummary,
@@ -89,6 +90,20 @@ describe('music/playlist-panel ids and positions', () => {
     assert.equal(parseModalId('music:plm:rename'), 'rename');
     assert.equal(parseModalId('music:plm:nuke'), null);
     assert.equal(parseModalId('music:pl:insert'), null);
+  });
+
+  test('panelLayerOf reads the layer from the custom_id, not shared state', () => {
+    assert.equal(panelLayerOf('music:pl:rename'), 'overview');
+    assert.equal(panelLayerOf('music:pl:rename:d'), 'detail');
+    assert.equal(panelLayerOf('music:pl:playall:d'), 'detail');
+    assert.equal(panelLayerOf('music:pl:tracks'), 'detail');
+    assert.equal(panelLayerOf('music:pl:pick'), 'overview');
+    assert.equal(panelLayerOf('music:pl:qsaveto'), null);
+    assert.equal(panelLayerOf('music:plm:rename:d'), 'detail');
+    assert.equal(panelLayerOf('music:plm:rename'), 'overview');
+    assert.equal(panelLayerOf('music:plm:insert'), 'detail');
+    assert.equal(parseModalId('music:plm:rename:d'), 'rename');
+    assert.equal(panelLayerOf('music:btn:skip'), null);
   });
 
   test('parsePosition clamps to max and rejects junk', () => {

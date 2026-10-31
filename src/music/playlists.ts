@@ -35,9 +35,11 @@ import {
   MAX_TRACKS,
   PANEL_IDS,
   PlaylistPanel,
+  panelLayerOf,
   parseModalId,
   parsePosition,
   playlistSummary,
+  type PanelLayer,
   type PanelView,
   type Rows,
 } from './playlist-panel.ts';
@@ -511,7 +513,12 @@ export class PlaylistCommands {
           return;
         case PANEL_IDS.rename: {
           const playlist = await this.#panel.current(member);
-          await interaction.showModal(this.#panel.modal('rename', { name: playlist.name }));
+          await interaction.showModal(
+            this.#panel.modal('rename', {
+              name: playlist.name,
+              layer: panelLayerOf(interaction.customId) ?? 'overview',
+            }),
+          );
           return;
         }
         case PANEL_IDS.delete: {
@@ -564,7 +571,10 @@ export class PlaylistCommands {
             tracks,
             playlist.name,
           );
-          await this.#show(interaction, await this.#refresh(member, embed));
+          await this.#show(
+            interaction,
+            await this.#viewOf(member, embed, panelLayerOf(interaction.customId)),
+          );
           return;
         }
         case PANEL_IDS.savecur: {
@@ -576,7 +586,10 @@ export class PlaylistCommands {
           const notice = saved
             ? infoEmbed(`❤️ 已把 **${track.title}** 存進「${playlist.name}」`, COLOR.queued)
             : infoEmbed(`**${track.title}** 已經在「${playlist.name}」裡了。`);
-          await this.#show(interaction, await this.#refresh(member, notice));
+          await this.#show(
+            interaction,
+            await this.#viewOf(member, notice, panelLayerOf(interaction.customId)),
+          );
           return;
         }
         case PANEL_IDS.tracks: {
@@ -744,9 +757,10 @@ export class PlaylistCommands {
           const renamed = await this.#panel.rename(member, playlist.publicId, field('name'));
           await this.#show(
             interaction,
-            await this.#refresh(
+            await this.#viewOf(
               member,
               infoEmbed(`✏️ 「${playlist.name}」改名為「${renamed.name}」。`),
+              panelLayerOf(interaction.customId),
             ),
           );
           return;
@@ -829,15 +843,18 @@ export class PlaylistCommands {
     await interaction.editReply({ embeds: view.embeds, components: view.components });
   }
 
-  /** 回到按下按鈕時所在的那一層重畫(兩層都有改名 / 排進佇列 / 存這首)。 */
-  async #refresh(member: GuildMember, notice: APIEmbed): Promise<PanelView> {
-    return this.#currentView(member, notice);
-  }
-
-  /** 目前那一層;第二層的歌單已經不在了就退回第一層。 */
-  async #currentView(member: GuildMember, notice: APIEmbed): Promise<PanelView> {
-    const s = this.#panel.state(member);
-    if (s.layer === 'detail' && s.playlistId) return this.#panel.detail(member, notice);
+  /**
+   * 畫按鈕所在的那一層(層別由 custom_id 決定,見 panelLayerOf);
+   * 第二層的歌單已經不在了就退回第一層。
+   */
+  async #viewOf(
+    member: GuildMember,
+    notice: APIEmbed,
+    layer: PanelLayer | null,
+  ): Promise<PanelView> {
+    if (layer === 'detail' && this.#panel.state(member).playlistId) {
+      return this.#panel.detail(member, notice);
+    }
     return this.#panel.overview(member, notice);
   }
 
@@ -924,8 +941,10 @@ export class PlaylistCommands {
   async #reportInteraction(err: unknown, interaction: PanelInteraction): Promise<void> {
     // 使用者層級的錯誤(先進語音、先勾歌……)留在面板上讓他繼續操作,不把按鈕清掉。
     // 已經 defer / update 過才這麼做:還沒回覆的互動 update 成面板會把原訊息(例如佇列)蓋掉。
-    if (err instanceof MusicError && (interaction.deferred || interaction.replied)) {
-      const view = await this.#currentView(interaction.member, errorEmbed(err.message)).catch(
+    // 從佇列存歌那則不是管理面板(panelLayerOf 回 null),錯誤照一般方式回。
+    const layer = panelLayerOf(interaction.customId);
+    if (err instanceof MusicError && layer && (interaction.deferred || interaction.replied)) {
+      const view = await this.#viewOf(interaction.member, errorEmbed(err.message), layer).catch(
         () => null,
       );
       if (view) {

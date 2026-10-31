@@ -91,14 +91,49 @@ export function panelId(action: PanelAction, arg?: string): string {
 }
 
 export function parseModalId(customId: string): ModalAction | null {
-  const m = /^music:plm:(new|rename|move|replace|insert)$/.exec(customId);
+  const m = /^music:plm:(new|rename|move|replace|insert)(?::d)?$/.exec(customId);
   return (m?.[1] as ModalAction | undefined) ?? null;
+}
+
+export type PanelLayer = 'overview' | 'detail';
+
+/**
+ * 按鈕 / 彈窗所在的那一層,從 custom_id 判斷 —— 不存在共用狀態裡:
+ * 同一個人可能同時開著兩個面板,一個在第一層、一個在第二層。
+ * 兩層都有的按鈕(改名、整個排進佇列、存目前這首)在第二層帶 `:d`。
+ * 回 null = 不是管理面板的訊息(從佇列存歌那則),錯誤不能畫成面板。
+ */
+export const DETAIL_ARG = 'd';
+const DETAIL_ONLY: ReadonlySet<string> = new Set([
+  PANEL_IDS.tracks,
+  PANEL_IDS.enqueue,
+  PANEL_IDS.remove,
+  PANEL_IDS.move,
+  PANEL_IDS.replace,
+  PANEL_IDS.insert,
+  PANEL_IDS.top,
+  PANEL_IDS.bottom,
+  PANEL_IDS.pprev,
+  PANEL_IDS.pnext,
+]);
+const NOT_PANEL: ReadonlySet<string> = new Set([PANEL_IDS.qpick, PANEL_IDS.qsaveto]);
+
+export function panelLayerOf(customId: string): PanelLayer | null {
+  const modal = /^music:plm:([a-z]+)(:d)?$/.exec(customId);
+  if (modal) {
+    if (modal[2] || ['move', 'replace', 'insert'].includes(modal[1] as string)) return 'detail';
+    return 'overview';
+  }
+  const pl = /^music:pl:([a-z]+)(?::(.*))?$/.exec(customId);
+  if (!pl) return null;
+  const action = pl[1] as string;
+  if (NOT_PANEL.has(action)) return null;
+  if (DETAIL_ONLY.has(action) || pl[2] === DETAIL_ARG) return 'detail';
+  return 'overview';
 }
 
 interface PanelState {
   playlistId: string | null;
-  /** 最後畫的是哪一層:做完動作要回到同一層(在第二層改名不該被丟回第一層)。 */
-  layer: 'overview' | 'detail';
   page: number;
   /** 第二層勾選的位置(1 起算)。 */
   selected: number[];
@@ -140,7 +175,6 @@ export class PlaylistPanel {
     if (!s || now - s.touchedAt > STATE_TTL_MS) {
       s = {
         playlistId: null,
-        layer: 'overview',
         page: 1,
         selected: [],
         pendingSave: [],
@@ -348,7 +382,6 @@ export class PlaylistPanel {
 
   async overview(member: GuildMember, notice?: APIEmbed): Promise<PanelView> {
     const s = this.state(member);
-    s.layer = 'overview';
     const lists = await this.playlists(member);
     if (s.playlistId && !lists.some((p) => p.publicId === s.playlistId)) s.playlistId = null;
     const picked = lists.find((p) => p.publicId === s.playlistId) ?? null;
@@ -414,7 +447,6 @@ export class PlaylistPanel {
 
   async detail(member: GuildMember, notice?: APIEmbed): Promise<PanelView> {
     const s = this.state(member);
-    s.layer = 'detail';
     const playlist = await this.current(member);
     const tracks = await this.tracks(member, playlist.publicId);
     const pages = Math.max(1, Math.ceil(tracks.length / PANEL_PAGE_SIZE));
@@ -483,9 +515,16 @@ export class PlaylistPanel {
         button(PANEL_IDS.back, '↩', '回總覽', ButtonStyle.Secondary),
       ]),
       row([
-        button(PANEL_IDS.playall, '▶', '整個排進佇列', ButtonStyle.Secondary, tracks.length === 0),
-        button(PANEL_IDS.savecur, '❤️', '存目前這首', ButtonStyle.Secondary, !playing),
-        button(PANEL_IDS.rename, '✏️', '改名', ButtonStyle.Secondary),
+        button(
+          PANEL_IDS.playall,
+          '▶',
+          '整個排進佇列',
+          ButtonStyle.Secondary,
+          tracks.length === 0,
+          DETAIL_ARG,
+        ),
+        button(PANEL_IDS.savecur, '❤️', '存目前這首', ButtonStyle.Secondary, !playing, DETAIL_ARG),
+        button(PANEL_IDS.rename, '✏️', '改名', ButtonStyle.Secondary, false, DETAIL_ARG),
         button(PANEL_IDS.delete, '🗑', '刪除這個歌單', ButtonStyle.Danger),
       ]),
     );
@@ -637,7 +676,7 @@ export class PlaylistPanel {
 
   modal(
     action: ModalAction,
-    context: { name?: string; max?: number; title?: string },
+    context: { name?: string; max?: number; title?: string; layer?: PanelLayer },
   ): APIModalInteractionResponseCallbackData {
     const input = (
       id: string,
@@ -670,7 +709,7 @@ export class PlaylistPanel {
         };
       case 'rename':
         return {
-          custom_id: `${MODAL_PREFIX}rename`,
+          custom_id: `${MODAL_PREFIX}rename${context.layer === 'detail' ? `:${DETAIL_ARG}` : ''}`,
           title: clamp(`改名:${context.name ?? ''}`, LIMITS.modalTitle),
           components: [input('name', '新名稱(1–40 字)', { max: 40, value: context.name })],
         };
