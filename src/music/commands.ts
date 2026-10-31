@@ -818,7 +818,7 @@ export class MusicCommands {
       }
       case 'restart': {
         if (!session.restart() || !session.current) return { text: '沒有在播的歌。', quiet: true };
-        return { text: `⏪ ${who} 把 ${session.current.title} 從頭播` };
+        return { text: `🔄 ${who} 把 ${session.current.title} 從頭播` };
       }
       case 'clear': {
         const n = session.clearQueue();

@@ -134,7 +134,7 @@ export function panelComponents(session: GuildSession): Row[] {
         : button('pause', '⏸', '暫停', ButtonStyle.Primary, !playing),
       button('skip', '⏭', '下一首', ButtonStyle.Secondary, !playing),
       button('stop', '⏹', '停止', ButtonStyle.Danger),
-      button('restart', '⏪', '重頭', ButtonStyle.Secondary, !playing),
+      button('restart', '🔄', '重新播放', ButtonStyle.Secondary, !playing),
     ]),
     { type: ComponentType.ActionRow, components: [volumeSelect(session)] },
     row([
