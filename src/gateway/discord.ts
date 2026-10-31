@@ -125,6 +125,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return;
       }
       if (interaction.isModalSubmit()) {
+        if (music.commands.handlesComponent(interaction.customId)) {
+          await music.commands.handleModal(interaction);
+          return;
+        }
         await dispatcher.dispatch(fromModal(interaction), new DiscordResponder(interaction));
       }
     } catch (err) {

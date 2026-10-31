@@ -16,6 +16,7 @@ import {
   type GuildMember,
   type Message,
   type MessageComponentInteraction,
+  type ModalSubmitInteraction,
   type RESTPostAPIApplicationCommandsJSONBody,
   type VoiceBasedChannel,
 } from 'discord.js';
@@ -293,8 +294,21 @@ export class MusicCommands {
       if (pname) args.push(pname);
       const url = interaction.options.getString('url', false);
       if (url) args.push(url);
+      // 子指令各自的參數依「文字指令的順序」排進 args,run() 只認位置
+      const sub = interaction.options.getSubcommand(true);
+      const newName = interaction.options.getString('newname', false);
+      if (newName) args.push(newName);
+      const from = interaction.options.getInteger('from', false);
+      if (from !== null) args.push(String(from));
+      const to = interaction.options.getInteger('to', false);
+      if (to !== null) args.push(String(to));
+      const positions = interaction.options.getString('positions', false);
+      if (positions) args.push(positions);
       const position = interaction.options.getInteger('position', false);
-      if (position !== null) args.push(String(position));
+      const query = interaction.options.getString('query', false);
+      if (sub === 'replace' && position !== null) args.push(String(position));
+      if (query) args.push(query);
+      if (sub !== 'replace' && position !== null) args.push(String(position));
     }
 
     const ctx: CommandContext = {
@@ -370,6 +384,18 @@ export class MusicCommands {
   }
 
   /** 面板按鈕與佇列下拉選單。 */
+  /** 歌單面板的彈窗(`music:plm:*`)。 */
+  async handleModal(interaction: ModalSubmitInteraction): Promise<void> {
+    if (!interaction.inCachedGuild() || !interaction.member) {
+      await interaction.reply({
+        embeds: [errorEmbed('歌單只能在伺服器裡用。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await this.#playlists.handleModal(interaction);
+  }
+
   async handleComponent(interaction: MessageComponentInteraction): Promise<void> {
     const parsed = parseComponentId(interaction.customId);
     const member = interaction.member;
@@ -532,6 +558,11 @@ export class MusicCommands {
           ? Number.parseInt(interaction.values[0] ?? '1', 10) || 1
           : 1;
         break;
+      case 'save': {
+        if (!interaction.isButton()) return;
+        await this.#playlists.handleQueueSave(interaction, session, page);
+        return;
+      }
       case 'clear': {
         if (!this.#manager.canControl(session, member)) {
           await interaction.reply({
@@ -855,7 +886,7 @@ export function helpEmbed(): APIEmbed {
     ['help', '這張表'],
     [
       'playlist',
-      '個人歌單(與佇列是兩回事):`!pl`、`!pl create 名稱`、`!pl add 名稱`、`!pl import 名稱 清單網址`、`!pl play 名稱`、`!pl clear`',
+      '個人歌單(與佇列是兩回事):`!pl` 開管理面板(插入 / 搬動 / 抽換 / 多選刪除);文字版 `!pl add 名稱`、`!pl import 名稱 清單網址`、`!pl play 名稱`、`!pl insert|move|replace|remove|rename|delete|clear`',
     ],
   ];
   return {

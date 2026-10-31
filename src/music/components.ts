@@ -60,8 +60,8 @@ export interface PlaylistComponent {
 
 export interface QueueComponent {
   readonly kind: 'queue';
-  readonly action: 'prev' | 'next' | 'page' | 'clear';
-  /** prev / next 帶著目前頁數;其他為 0。 */
+  readonly action: 'prev' | 'next' | 'page' | 'clear' | 'save';
+  /** prev / next / save 帶著目前頁數;其他為 0。 */
   readonly page: number;
 }
 
@@ -81,7 +81,7 @@ export const QUEUE_PREFIX = `${COMPONENT_PREFIX}q:`;
 
 export function parseComponentId(customId: string): ParsedComponent | null {
   if (customId === VOLUME_SELECT_ID) return { kind: 'volume' };
-  const q = /^music:q:(prev|next|page|clear)(?::(\d+))?$/.exec(customId);
+  const q = /^music:q:(prev|next|page|clear|save)(?::(\d+))?$/.exec(customId);
   if (q) {
     return {
       kind: 'queue',
@@ -195,7 +195,7 @@ export function parseVolumeValue(value: string): number | null {
 
 /**
  * 佇列檢視的元件(2026-10-31 使用者規格):
- *   第一排  ◀ 上一頁 | 下一頁 ▶ | 🧹 清除佇列
+ *   第一排  ◀ 上一頁 | 下一頁 ▶ | 🧹 清除佇列 | ❤️ 存進歌單(勾這一頁的歌,grill Q8)
  *   第二排  頁數下拉(Discord 的下拉必須獨佔一排,所以放不進第一排中間)
  * 只有一頁時不放第二排;佇列空時只剩清除(disabled)。
  */
@@ -228,6 +228,14 @@ export function queueComponents(session: GuildSession, page: number): Row[] {
           custom_id: `${QUEUE_PREFIX}clear`,
           emoji: { name: '🧹' },
           label: '清除佇列',
+          disabled: session.queue.length === 0,
+        },
+        {
+          type: ComponentType.Button,
+          style: ButtonStyle.Secondary,
+          custom_id: `${QUEUE_PREFIX}save:${current}`,
+          emoji: { name: '❤️' },
+          label: '存進歌單',
           disabled: session.queue.length === 0,
         },
       ],

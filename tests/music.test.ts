@@ -7,6 +7,8 @@ import { describe, test } from 'node:test';
 import { buttonId, parseComponentId, QUEUE_PREFIX } from '../src/music/components.ts';
 import { formatDuration } from '../src/music/embeds.ts';
 import { progressBar } from '../src/music/panel.ts';
+import { panelId, parseModalId, parsePosition } from '../src/music/playlist-panel.ts';
+import { parsePositions } from '../src/music/playlists.ts';
 import { explainFailure, isUrl } from '../src/music/ytdlp.ts';
 
 describe('music/components custom_id', () => {
@@ -30,6 +32,11 @@ describe('music/components custom_id', () => {
       kind: 'queue',
       action: 'clear',
       page: 0,
+    });
+    assert.deepEqual(parseComponentId(`${QUEUE_PREFIX}save:2`), {
+      kind: 'queue',
+      action: 'save',
+      page: 2,
     });
     assert.equal(parseComponentId(`${QUEUE_PREFIX}nuke`), null);
   });
@@ -55,6 +62,42 @@ describe('music/components custom_id', () => {
     ] as const) {
       assert.ok(Buffer.byteLength(buttonId(action)) <= 100);
     }
+  });
+});
+
+describe('music/playlist-panel ids and positions', () => {
+  test('panel ids round-trip through parseComponentId', () => {
+    assert.deepEqual(parseComponentId(panelId('pick')), {
+      kind: 'playlist',
+      action: 'pick',
+      arg: '',
+    });
+    assert.deepEqual(parseComponentId(panelId('deleteok', '01ABC')), {
+      kind: 'playlist',
+      action: 'deleteok',
+      arg: '01ABC',
+    });
+  });
+
+  test('modal ids only accept the five known actions', () => {
+    assert.equal(parseModalId('music:plm:insert'), 'insert');
+    assert.equal(parseModalId('music:plm:rename'), 'rename');
+    assert.equal(parseModalId('music:plm:nuke'), null);
+    assert.equal(parseModalId('music:pl:insert'), null);
+  });
+
+  test('parsePosition clamps to max and rejects junk', () => {
+    assert.equal(parsePosition('3', 100), 3);
+    assert.equal(parsePosition(' 7 ', 5), 5);
+    assert.equal(parsePosition('0', 100), null);
+    assert.equal(parsePosition('abc', 100), null);
+    assert.equal(parsePosition('', 100), null);
+  });
+
+  test('parsePositions accepts spaces and commas, drops junk', () => {
+    assert.deepEqual(parsePositions(['1,4', '7']), [1, 4, 7]);
+    assert.deepEqual(parsePositions(['3']), [3]);
+    assert.deepEqual(parsePositions(['x', '0']), []);
   });
 });
 

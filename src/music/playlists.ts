@@ -1,66 +1,96 @@
 // 個人歌單(schemas/29):存在 hestia,跟著平台帳號走。
 //
-// 這支檔案只做翻譯:指令 / 按鈕 → MusicPlaylistService 的 RPC → 回覆。
+// 這支檔案是入口:slash / `!` 子指令、面板按鈕、彈窗 → PlaylistPanel(畫面與 RPC)→ 回覆。
 // 上限、擁有權、同名這些規則全在 hestia,這裡只把它回的錯誤翻成人話。
 // 沒綁定平台帳號的人會拿到 FailedPrecondition(尚未綁定),回綁定指引 —— 與 /daily 一致。
+//
+// 兩層面板的設計定案在 notes/2026-10-31-歌單管理流程-grill.md。
 
 import { Code, ConnectError } from '@connectrpc/connect';
 import type { Client } from '@connectrpc/connect';
 import {
   ApplicationCommandOptionType,
-  ButtonStyle,
-  ComponentType,
   MessageFlags,
-  type APIActionRowComponent,
-  type APIComponentInMessageActionRow,
   type APIEmbed,
   type ButtonInteraction,
   type GuildMember,
   type MessageComponentInteraction,
+  type ModalSubmitInteraction,
   type RESTPostAPIApplicationCommandsJSONBody,
 } from 'discord.js';
 
 import { bindGuidanceView } from '../commands/bind.ts';
 import { isActorNotLinked } from '../commands/platform-backend.ts';
-import type {
-  MusicPlaylist,
-  MusicPlaylistService,
-  MusicTrack,
-} from '../gen/hestia/platform/v1/music_pb.ts';
-import { actingHeaders } from '../platform/client.ts';
+import type { MusicPlaylist, MusicPlaylistService } from '../gen/hestia/platform/v1/music_pb.ts';
 import { clamp, LIMITS } from '../render/limits.ts';
 import { renderView } from '../render/view.ts';
 import type { Logger } from '../shared/log.ts';
 import type { CommandContext } from './commands.ts';
-import { COMPONENT_PREFIX, type PlaylistComponent } from './components.ts';
-import { COLOR, errorEmbed, formatDuration, infoEmbed, queuedEmbed } from './embeds.ts';
+import type { PlaylistComponent } from './components.ts';
+import { COLOR, errorEmbed, formatDuration, infoEmbed } from './embeds.ts';
 import { MusicError, type MusicManager } from './manager.ts';
+import {
+  DEFAULT_PLAYLIST_NAME,
+  MAX_PLAYLISTS,
+  MAX_TRACKS,
+  PANEL_IDS,
+  PlaylistPanel,
+  parseModalId,
+  parsePosition,
+  type PanelView,
+  type Rows,
+} from './playlist-panel.ts';
 import type { GuildSession } from './session.ts';
 import type { Track } from './types.ts';
 import { YtDlpError } from './ytdlp.ts';
 
-/** hestia 那邊定的上限(music.go);這裡只拿來寫提示文字,不做檢查。 */
-const MAX_PLAYLISTS = 10;
-const MAX_TRACKS = 100;
-/** 「存進歌單」沒有歌單時自動建的名字。 */
-const DEFAULT_PLAYLIST_NAME = '我的最愛';
-
-type Rows = APIActionRowComponent<APIComponentInMessageActionRow>[];
+const nameOption = (description: string, required = true) => ({
+  type: ApplicationCommandOptionType.String as const,
+  name: 'name',
+  description,
+  required,
+  max_length: 40,
+});
+const positionOption = (name: string, description: string, required = true) => ({
+  type: ApplicationCommandOptionType.Integer as const,
+  name,
+  description,
+  required,
+  min_value: 1,
+});
+const queryOption = (description: string) => ({
+  type: ApplicationCommandOptionType.String as const,
+  name: 'query',
+  description,
+  required: true,
+});
 
 export const PLAYLIST_COMMAND: RESTPostAPIApplicationCommandsJSONBody = {
   name: 'playlist',
   description: '個人歌單(要先用 /bind 綁定平台帳號)',
   options: [
+    {
+      type: ApplicationCommandOptionType.Subcommand,
+      name: 'panel',
+      description: '開管理面板(新增 / 改名 / 刪除 / 插入 / 搬動 / 抽換 / 多選)',
+    },
     { type: ApplicationCommandOptionType.Subcommand, name: 'list', description: '我的歌單' },
     {
       type: ApplicationCommandOptionType.Subcommand,
       name: 'create',
       description: '建一個歌單',
+      options: [nameOption('歌單名稱(1–40 字)')],
+    },
+    {
+      type: ApplicationCommandOptionType.Subcommand,
+      name: 'rename',
+      description: '歌單改名',
       options: [
+        nameOption('歌單名稱'),
         {
           type: ApplicationCommandOptionType.String,
-          name: 'name',
-          description: '歌單名稱(1–40 字)',
+          name: 'newname',
+          description: '新名稱(1–40 字)',
           required: true,
           max_length: 40,
         },
@@ -70,41 +100,20 @@ export const PLAYLIST_COMMAND: RESTPostAPIApplicationCommandsJSONBody = {
       type: ApplicationCommandOptionType.Subcommand,
       name: 'show',
       description: '看歌單內容',
-      options: [
-        {
-          type: ApplicationCommandOptionType.String,
-          name: 'name',
-          description: '歌單名稱',
-          required: true,
-        },
-      ],
+      options: [nameOption('歌單名稱')],
     },
     {
       type: ApplicationCommandOptionType.Subcommand,
       name: 'add',
       description: '把正在播的這首存進歌單',
-      options: [
-        {
-          type: ApplicationCommandOptionType.String,
-          name: 'name',
-          description: '歌單名稱(不存在就建)',
-          required: true,
-          max_length: 40,
-        },
-      ],
+      options: [nameOption('歌單名稱(不存在就建)')],
     },
     {
       type: ApplicationCommandOptionType.Subcommand,
       name: 'import',
       description: '把整個 YouTube 播放清單匯進歌單',
       options: [
-        {
-          type: ApplicationCommandOptionType.String,
-          name: 'name',
-          description: '歌單名稱(不存在就建)',
-          required: true,
-          max_length: 40,
-        },
+        nameOption('歌單名稱(不存在就建)'),
         {
           type: ApplicationCommandOptionType.String,
           name: 'url',
@@ -115,49 +124,59 @@ export const PLAYLIST_COMMAND: RESTPostAPIApplicationCommandsJSONBody = {
     },
     {
       type: ApplicationCommandOptionType.Subcommand,
+      name: 'insert',
+      description: '把一首(或整個清單)插進歌單的指定位置',
+      options: [
+        nameOption('歌單名稱'),
+        queryOption('YouTube 網址、關鍵字或播放清單網址'),
+        positionOption('position', '插在第幾位(省略 = 最後)', false),
+      ],
+    },
+    {
+      type: ApplicationCommandOptionType.Subcommand,
       name: 'play',
       description: '把歌單整個排進佇列',
+      options: [nameOption('歌單名稱')],
+    },
+    {
+      type: ApplicationCommandOptionType.Subcommand,
+      name: 'remove',
+      description: '從歌單拿掉幾首(位置用空格或逗號分開)',
       options: [
+        nameOption('歌單名稱'),
         {
           type: ApplicationCommandOptionType.String,
-          name: 'name',
-          description: '歌單名稱',
+          name: 'positions',
+          description: '第幾首,例如 3 或 1,4,7',
           required: true,
         },
       ],
     },
     {
       type: ApplicationCommandOptionType.Subcommand,
-      name: 'remove',
-      description: '從歌單拿掉第 n 首',
+      name: 'move',
+      description: '把歌單裡第 n 首搬到第 m 位',
       options: [
-        {
-          type: ApplicationCommandOptionType.String,
-          name: 'name',
-          description: '歌單名稱',
-          required: true,
-        },
-        {
-          type: ApplicationCommandOptionType.Integer,
-          name: 'position',
-          description: '第幾首(1 起算)',
-          required: true,
-          min_value: 1,
-        },
+        nameOption('歌單名稱'),
+        positionOption('from', '第幾首'),
+        positionOption('to', '搬到第幾位'),
+      ],
+    },
+    {
+      type: ApplicationCommandOptionType.Subcommand,
+      name: 'replace',
+      description: '把歌單裡第 n 首換成另一首',
+      options: [
+        nameOption('歌單名稱'),
+        positionOption('position', '第幾首'),
+        queryOption('換成哪首(YouTube 網址或關鍵字)'),
       ],
     },
     {
       type: ApplicationCommandOptionType.Subcommand,
       name: 'delete',
       description: '刪掉一個歌單',
-      options: [
-        {
-          type: ApplicationCommandOptionType.String,
-          name: 'name',
-          description: '歌單名稱',
-          required: true,
-        },
-      ],
+      options: [nameOption('歌單名稱')],
     },
     {
       type: ApplicationCommandOptionType.Subcommand,
@@ -168,13 +187,18 @@ export const PLAYLIST_COMMAND: RESTPostAPIApplicationCommandsJSONBody = {
 };
 
 export const PLAYLIST_SUBCOMMANDS = [
+  'panel',
   'list',
   'create',
+  'rename',
   'show',
   'add',
   'import',
+  'insert',
   'play',
   'remove',
+  'move',
+  'replace',
   'delete',
   'clear',
 ] as const;
@@ -191,24 +215,27 @@ export interface PlaylistCommandsDeps {
   readonly log: Logger;
 }
 
+/** 面板 / 彈窗互動都能 update / editReply;用同一個型別少寫一次。 */
+type PanelInteraction = MessageComponentInteraction<'cached'> | ModalSubmitInteraction<'cached'>;
+
 export class PlaylistCommands {
-  readonly #client: Client<typeof MusicPlaylistService>;
+  readonly #panel: PlaylistPanel;
   readonly #manager: MusicManager;
   readonly #webBaseUrl: string;
   readonly #log: Logger;
 
   constructor(deps: PlaylistCommandsDeps) {
-    this.#client = deps.client;
+    this.#panel = new PlaylistPanel({ client: deps.client, manager: deps.manager, log: deps.log });
     this.#manager = deps.manager;
     this.#webBaseUrl = deps.webBaseUrl;
     this.#log = deps.log.child({ component: 'music-playlists' });
   }
 
-  // ── 指令入口 ──────────────────────────────────────────────────────────
+  // ── 文字 / slash 子指令 ───────────────────────────────────────────────
 
-  /** `args[0]` 是子指令,其餘依子指令解讀。沒有子指令就當 list。 */
+  /** `args[0]` 是子指令,其餘依子指令解讀。沒有子指令就開面板。 */
   async run(ctx: CommandContext, args: readonly string[]): Promise<void> {
-    const sub = (args[0] ?? 'list').toLowerCase();
+    const sub = (args[0] ?? 'panel').toLowerCase();
     if (!isSub(sub)) {
       await ctx.reply(errorEmbed(`沒有這個子指令。可用:${PLAYLIST_SUBCOMMANDS.join(' / ')}`), {
         ephemeral: true,
@@ -216,44 +243,62 @@ export class PlaylistCommands {
       return;
     }
     const rest = args.slice(1);
+    const member = ctx.member;
     try {
       switch (sub) {
+        case 'panel': {
+          const view = await this.#panel.overview(member);
+          await ctx.reply(view.embeds[0] as APIEmbed, {
+            ephemeral: true,
+            components: view.components,
+          });
+          return;
+        }
         case 'list':
-          await ctx.reply(await this.#listEmbed(ctx.member), { ephemeral: true });
+          await ctx.reply(await this.#listEmbed(member), { ephemeral: true });
           return;
         case 'create': {
           const name = rest.join(' ').trim();
           if (!name) return this.#usage(ctx, 'create <歌單名稱>');
-          await this.#client.createPlaylist({ name }, this.#opts(ctx.member));
+          const playlist = await this.#panel.findOrCreate(member, name);
           await ctx.reply(
-            infoEmbed(
-              `📁 建好歌單「${name}」。用 \`/playlist add ${name}\` 或面板上的 ❤️ 把歌存進去。`,
-            ),
+            infoEmbed(`📁 建好歌單「${playlist.name}」。播歌時按面板的 ❤️ 把歌存進去。`),
             { ephemeral: true },
           );
+          return;
+        }
+        case 'rename': {
+          const name = rest[0]?.trim() ?? '';
+          const newName = rest.slice(1).join(' ').trim();
+          if (!name || !newName) return this.#usage(ctx, 'rename <歌單名稱> <新名稱>');
+          const playlist = await this.#find(member, name);
+          const renamed = await this.#panel.rename(member, playlist.publicId, newName);
+          await ctx.reply(infoEmbed(`✏️ 「${playlist.name}」改名為「${renamed.name}」。`), {
+            ephemeral: true,
+          });
           return;
         }
         case 'show': {
           const name = rest.join(' ').trim();
           if (!name) return this.#usage(ctx, 'show <歌單名稱>');
-          const playlist = await this.#find(ctx.member, name);
-          await ctx.reply(await this.#tracksEmbed(ctx.member, playlist), { ephemeral: true });
+          const playlist = await this.#find(member, name);
+          await ctx.reply(await this.#tracksEmbed(member, playlist), { ephemeral: true });
           return;
         }
         case 'add': {
           const name = rest.join(' ').trim();
           if (!name) return this.#usage(ctx, 'add <歌單名稱>');
-          const session = this.#manager.get(ctx.member.guild.id);
-          const track = session?.current;
+          const track = this.#manager.get(member.guild.id)?.current;
           if (!track) {
             await ctx.reply(infoEmbed('現在沒有在播的歌可以存。'), { ephemeral: true });
             return;
           }
-          const playlist = await this.#findOrCreate(ctx.member, name);
-          await this.#addTrack(ctx.member, playlist, track);
+          const playlist = await this.#panel.findOrCreate(member, name);
+          // 文字指令允許重複存(grill Q8)
+          await this.#panel.save(member, playlist, track, { allowDuplicate: true });
           await ctx.reply(
             infoEmbed(
-              `❤️ ${ctx.member.displayName} 把 **${track.title}** 存進了「${playlist.name}」`,
+              `❤️ ${member.displayName} 把 **${track.title}** 存進了「${playlist.name}」`,
               COLOR.queued,
             ),
           );
@@ -264,83 +309,107 @@ export class PlaylistCommands {
           const url = rest[1]?.trim() ?? '';
           if (!name || !url) return this.#usage(ctx, 'import <歌單名稱> <YouTube 清單網址>');
           await ctx.defer();
-          const result = await this.#import(ctx.member, name, url);
-          await ctx.reply(infoEmbed(result, COLOR.queued), { ephemeral: true });
+          const playlist = await this.#panel.findOrCreate(member, name);
+          const result = await this.#panel.insert(member, playlist, url, 0);
+          await ctx.reply(infoEmbed(importSummary(playlist, result), COLOR.queued), {
+            ephemeral: true,
+          });
+          return;
+        }
+        case 'insert': {
+          const name = rest[0]?.trim() ?? '';
+          const last = rest[rest.length - 1] ?? '';
+          const hasPosition = rest.length >= 3 && /^\d+$/.test(last);
+          const query = rest
+            .slice(1, hasPosition ? -1 : undefined)
+            .join(' ')
+            .trim();
+          if (!name || !query) return this.#usage(ctx, 'insert <歌單名稱> <網址或關鍵字> [第幾位]');
+          await ctx.defer();
+          const playlist = await this.#find(member, name);
+          const position = hasPosition ? (parsePosition(last, MAX_TRACKS) ?? 0) : 0;
+          const result = await this.#panel.insert(member, playlist, query, position);
+          await ctx.reply(infoEmbed(insertSummary(playlist, result, position), COLOR.queued), {
+            ephemeral: true,
+          });
           return;
         }
         case 'play': {
           const name = rest.join(' ').trim();
           if (!name) return this.#usage(ctx, 'play <歌單名稱>');
-          const voiceChannel = ctx.member.voice.channel;
-          if (!voiceChannel) {
-            await ctx.reply(errorEmbed('先進一個語音頻道,我再進去播。'));
-            return;
-          }
           await ctx.defer();
-          const playlist = await this.#find(ctx.member, name);
-          const res = await this.#client.listTracks(
-            { playlistPublicId: playlist.publicId },
-            this.#opts(ctx.member),
-          );
-          if (res.tracks.length === 0) {
-            await ctx.reply(infoEmbed(`「${playlist.name}」是空的。`), { ephemeral: true });
-            return;
-          }
-          const requester = {
-            id: ctx.member.id,
-            name: ctx.member.displayName,
-            avatarUrl: ctx.member.displayAvatarURL({ extension: 'png', size: 128 }),
-          };
-          const tracks = res.tracks.map((t) => toTrack(t, requester));
-          const outcome = await this.#manager.enqueueResolved(
-            { guild: ctx.member.guild, voiceChannel, textChannelId: ctx.channelId, requester },
+          const playlist = await this.#find(member, name);
+          const tracks = await this.#panel.tracks(member, playlist.publicId);
+          const embed = await this.#panel.enqueue(
+            { member, channelId: ctx.channelId },
             tracks,
+            playlist.name,
           );
-          await ctx.reply(queuedEmbed(outcome.tracks, outcome.position, playlist.name));
+          await ctx.reply(embed);
           return;
         }
         case 'remove': {
           const name = rest[0]?.trim() ?? '';
-          const position = Number.parseInt(rest[1] ?? '', 10);
-          if (!name || !Number.isInteger(position) || position < 1)
-            return this.#usage(ctx, 'remove <歌單名稱> <第幾首>');
-          const playlist = await this.#find(ctx.member, name);
-          await this.#client.removeTrack(
-            { playlistPublicId: playlist.publicId, position },
-            this.#opts(ctx.member),
-          );
-          await ctx.reply(infoEmbed(`已從「${playlist.name}」拿掉第 ${position} 首。`), {
+          const positions = parsePositions(rest.slice(1));
+          if (!name || positions.length === 0)
+            return this.#usage(ctx, 'remove <歌單名稱> <第幾首> [第幾首…]');
+          const playlist = await this.#find(member, name);
+          const n = await this.#panel.removeTracks(member, playlist.publicId, positions);
+          await ctx.reply(infoEmbed(`🗑 已從「${playlist.name}」拿掉 ${n} 首。`), {
             ephemeral: true,
           });
+          return;
+        }
+        case 'move': {
+          const name = rest[0]?.trim() ?? '';
+          const from = parsePosition(rest[1] ?? '', MAX_TRACKS);
+          const to = parsePosition(rest[2] ?? '', MAX_TRACKS);
+          if (!name || !from || !to)
+            return this.#usage(ctx, 'move <歌單名稱> <第幾首> <搬到第幾位>');
+          const playlist = await this.#find(member, name);
+          await this.#panel.moveTrack(member, playlist.publicId, from, to);
+          await ctx.reply(infoEmbed(`↕ 「${playlist.name}」第 ${from} 首搬到了第 ${to} 位。`), {
+            ephemeral: true,
+          });
+          return;
+        }
+        case 'replace': {
+          const name = rest[0]?.trim() ?? '';
+          const position = parsePosition(rest[1] ?? '', MAX_TRACKS);
+          const query = rest.slice(2).join(' ').trim();
+          if (!name || !position || !query)
+            return this.#usage(ctx, 'replace <歌單名稱> <第幾首> <網址或關鍵字>');
+          await ctx.defer();
+          const playlist = await this.#find(member, name);
+          const resolution = await this.#manager.ytdlp.resolve(query);
+          const track = resolution.tracks[0];
+          if (!track) throw new MusicError('找不到這首歌。');
+          await this.#panel.replaceTrack(member, playlist.publicId, position, track);
+          await ctx.reply(
+            infoEmbed(`🔁 「${playlist.name}」第 ${position} 首換成了 **${track.title}**。`),
+            { ephemeral: true },
+          );
           return;
         }
         case 'delete': {
           const name = rest.join(' ').trim();
           if (!name) return this.#usage(ctx, 'delete <歌單名稱>');
-          const playlist = await this.#find(ctx.member, name);
-          await this.#client.deletePlaylist(
-            { playlistPublicId: playlist.publicId },
-            this.#opts(ctx.member),
-          );
+          const playlist = await this.#find(member, name);
+          await this.#panel.deletePlaylist(member, playlist.publicId);
           await ctx.reply(infoEmbed(`🗑 刪掉了歌單「${playlist.name}」。`), { ephemeral: true });
           return;
         }
         case 'clear': {
-          const res = await this.#client.listPlaylists({}, this.#opts(ctx.member));
-          if (res.playlists.length === 0) {
+          const lists = await this.#panel.playlists(member);
+          if (lists.length === 0) {
             await ctx.reply(infoEmbed('你沒有任何歌單。'), { ephemeral: true });
             return;
           }
-          await ctx.reply(
-            {
-              color: COLOR.error,
-              title: '確定要刪掉全部歌單?',
-              description:
-                res.playlists.map((p) => `• ${p.name}(${p.trackCount} 首)`).join('\n') +
-                '\n\n這個動作不能復原。',
-            },
-            { ephemeral: true, components: confirmRows() },
-          );
+          const view = this.#panel.confirmClear(lists);
+          await ctx.reply(view.embeds[0] as APIEmbed, {
+            ephemeral: true,
+            components: view.components,
+          });
           return;
         }
         default:
@@ -349,65 +418,24 @@ export class PlaylistCommands {
     } catch (err) {
       await this.#report(
         err,
-        ctx.member,
+        member,
         (embed, components) => ctx.reply(embed, { ephemeral: true, components }),
         ctx.ephemeralCapable,
       );
     }
   }
 
-  // ── 面板 ❤️ ───────────────────────────────────────────────────────────
+  // ── 面板按鈕(播放面板上的 📂 / ❤️,佇列的 ❤️) ──────────────────────
 
-  /**
-   * 按 📂 我的歌單:只有自己看得到的歌單總覽 + 下拉「選一個排進佇列」。
-   * 歌單是收藏,佇列是現在排著要播的;這裡把前者倒進後者,歌單本身不動。
-   */
+  /** 按 📂 我的歌單:開管理面板第一層。隨時能開,不需要 bot 在語音(grill Q1)。 */
   async handleMyList(interaction: ButtonInteraction<'cached'>): Promise<void> {
     const member = interaction.member;
-    let playlists: MusicPlaylist[];
     try {
-      playlists = (await this.#client.listPlaylists({}, this.#opts(member))).playlists;
+      const view = await this.#panel.overview(member);
+      await interaction.reply({ ...view, flags: MessageFlags.Ephemeral });
     } catch (err) {
-      await this.#report(
-        err,
-        member,
-        (embed, components) =>
-          interaction.reply({ embeds: [embed], components, flags: MessageFlags.Ephemeral }),
-        true,
-      );
-      return;
+      await this.#reportInteraction(err, interaction);
     }
-    const embed = await this.#listEmbed(member);
-    if (playlists.length === 0) {
-      await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
-      return;
-    }
-    await interaction.reply({
-      embeds: [embed],
-      components: [
-        {
-          type: ComponentType.ActionRow,
-          components: [
-            {
-              type: ComponentType.StringSelect,
-              custom_id: `${COMPONENT_PREFIX}pl:play`,
-              placeholder: '選一個歌單,整個排進佇列…',
-              min_values: 1,
-              max_values: 1,
-              options: playlists.slice(0, LIMITS.selectOptions).map((p) => ({
-                value: p.publicId,
-                label: clamp(p.name, LIMITS.selectOptionLabel),
-                description: clamp(
-                  `${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
-                  LIMITS.selectOptionDescription,
-                ),
-              })),
-            },
-          ],
-        },
-      ],
-      flags: MessageFlags.Ephemeral,
-    });
   }
 
   /** 按 ❤️:回一個只有自己看得到的下拉,選要存進哪個歌單。 */
@@ -420,139 +448,242 @@ export class PlaylistCommands {
       });
       return;
     }
-    let playlists: MusicPlaylist[];
     try {
-      playlists = (await this.#client.listPlaylists({}, this.#opts(interaction.member))).playlists;
+      const view = await this.#panel.saveToView(interaction.member, 1);
+      this.#panel.state(interaction.member).pendingSave = [track];
+      await interaction.reply({
+        embeds: [infoEmbed(`要把 **${track.title}** 存到哪個歌單?`)],
+        components: view.components,
+        flags: MessageFlags.Ephemeral,
+      });
     } catch (err) {
-      await this.#report(
-        err,
-        interaction.member,
-        (embed, components) =>
-          interaction.reply({ embeds: [embed], components, flags: MessageFlags.Ephemeral }),
-        true,
-      );
-      return;
+      await this.#reportInteraction(err, interaction);
     }
-    const options = playlists.slice(0, LIMITS.selectOptions - 1).map((p) => ({
-      value: p.publicId,
-      label: clamp(p.name, LIMITS.selectOptionLabel),
-      description: clamp(
-        `${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
-        LIMITS.selectOptionDescription,
-      ),
-    }));
-    options.push({
-      value: '__new__',
-      label: `➕ 建立「${DEFAULT_PLAYLIST_NAME}」並存入`,
-      description: '還沒有合適的歌單時用這個',
-    });
-    await interaction.reply({
-      embeds: [infoEmbed(`要把 **${track.title}** 存到哪個歌單?`)],
-      components: [
-        {
-          type: ComponentType.ActionRow,
-          components: [
-            {
-              type: ComponentType.StringSelect,
-              custom_id: `${COMPONENT_PREFIX}pl:save:${track.id}`,
-              placeholder: '選一個歌單…',
-              min_values: 1,
-              max_values: 1,
-              options,
-            },
-          ],
-        },
-      ],
-      flags: MessageFlags.Ephemeral,
-    });
   }
 
-  /** `music:pl:*` 的元件:存歌單的下拉、清除確認。 */
+  /** 佇列檢視按 ❤️:勾佇列裡的歌再選歌單(grill Q8)。 */
+  async handleQueueSave(
+    interaction: ButtonInteraction<'cached'>,
+    session: GuildSession,
+    page: number,
+  ): Promise<void> {
+    const from = Math.max(0, (page - 1) * LIMITS.selectOptions);
+    const view = this.#panel.queuePickView(session.queue.slice(from));
+    await interaction.reply({ ...view, flags: MessageFlags.Ephemeral });
+  }
+
+  // ── 面板元件與彈窗 ─────────────────────────────────────────────────────
+
+  /** `music:pl:*` 的元件。 */
   async handleComponent(
     interaction: MessageComponentInteraction<'cached'>,
     parsed: PlaylistComponent,
     session: GuildSession | undefined,
   ): Promise<void> {
     const member = interaction.member;
+    const state = this.#panel.state(member);
     try {
-      switch (parsed.action) {
-        case 'save': {
+      switch (parsed.action as (typeof PANEL_IDS)[keyof typeof PANEL_IDS]) {
+        case PANEL_IDS.pick: {
           if (!interaction.isStringSelectMenu()) return;
-          const track = findTrack(session, parsed.arg);
-          if (!track) {
-            await interaction.update({
-              embeds: [errorEmbed('那首歌已經不在這一輪播放裡了,再點一次 ❤️。')],
-              components: [],
-            });
+          await interaction.deferUpdate();
+          state.playlistId = interaction.values[0] ?? null;
+          state.page = 1;
+          state.selected = [];
+          await this.#show(interaction, await this.#panel.detail(member));
+          return;
+        }
+        case PANEL_IDS.back: {
+          await interaction.deferUpdate();
+          await this.#show(interaction, await this.#panel.overview(member));
+          return;
+        }
+        case PANEL_IDS.new:
+          await interaction.showModal(this.#panel.modal('new', {}));
+          return;
+        case PANEL_IDS.rename: {
+          const playlist = await this.#panel.current(member);
+          await interaction.showModal(this.#panel.modal('rename', { name: playlist.name }));
+          return;
+        }
+        case PANEL_IDS.delete: {
+          const playlist = await this.#panel.current(member);
+          await interaction.update(this.#panel.confirmDelete(playlist));
+          return;
+        }
+        case PANEL_IDS.deleteok: {
+          await interaction.deferUpdate();
+          const playlist = await this.#panel.current(member);
+          if (parsed.arg && parsed.arg !== playlist.publicId) throw this.#panel.expired();
+          await this.#panel.deletePlaylist(member, playlist.publicId);
+          await this.#show(
+            interaction,
+            await this.#panel.overview(member, infoEmbed(`🗑 刪掉了歌單「${playlist.name}」。`)),
+          );
+          return;
+        }
+        case PANEL_IDS.clear: {
+          if (parsed.arg !== 'ok') {
+            const lists = await this.#panel.playlists(member);
+            if (lists.length === 0) throw new MusicError('你沒有任何歌單。');
+            await interaction.update(this.#panel.confirmClear(lists));
             return;
           }
+          await interaction.deferUpdate();
+          const n = await this.#panel.deleteAll(member);
+          await this.#show(
+            interaction,
+            await this.#panel.overview(member, infoEmbed(`🧹 已刪掉 ${n} 個歌單。`)),
+          );
+          return;
+        }
+        case PANEL_IDS.cancel:
+          await interaction.update({ embeds: [infoEmbed('已取消。')], components: [] });
+          return;
+        case PANEL_IDS.playall: {
+          await interaction.deferUpdate();
+          const playlist = await this.#panel.current(member);
+          const tracks = await this.#panel.tracks(member, playlist.publicId);
+          const embed = await this.#panel.enqueue(
+            { member, channelId: interaction.channelId },
+            tracks,
+            playlist.name,
+          );
+          await this.#show(interaction, await this.#refresh(member, embed));
+          return;
+        }
+        case PANEL_IDS.savecur: {
+          await interaction.deferUpdate();
+          const playlist = await this.#panel.current(member);
+          const track = this.#manager.get(member.guild.id)?.current;
+          if (!track) throw new MusicError('現在沒有在播的歌可以存。');
+          const saved = await this.#panel.save(member, playlist, track);
+          const notice = saved
+            ? infoEmbed(`❤️ 已把 **${track.title}** 存進「${playlist.name}」`, COLOR.queued)
+            : infoEmbed(`**${track.title}** 已經在「${playlist.name}」裡了。`);
+          await this.#show(interaction, await this.#refresh(member, notice));
+          return;
+        }
+        case PANEL_IDS.tracks: {
+          if (!interaction.isStringSelectMenu()) return;
+          await interaction.deferUpdate();
+          state.selected = interaction.values
+            .map((v) => Number.parseInt(v, 10))
+            .filter((n) => Number.isInteger(n) && n >= 1)
+            .sort((a, b) => a - b);
+          await this.#show(interaction, await this.#panel.detail(member));
+          return;
+        }
+        case PANEL_IDS.enqueue: {
+          await interaction.deferUpdate();
+          const playlist = await this.#panel.current(member);
+          const picked = this.#picked(state);
+          const tracks = (await this.#panel.tracks(member, playlist.publicId)).filter((t) =>
+            picked.includes(t.position),
+          );
+          const embed = await this.#panel.enqueue(
+            { member, channelId: interaction.channelId },
+            tracks,
+            `${playlist.name}(勾選 ${tracks.length} 首)`,
+          );
+          await this.#show(interaction, await this.#panel.detail(member, embed));
+          return;
+        }
+        case PANEL_IDS.remove: {
+          await interaction.deferUpdate();
+          const playlist = await this.#panel.current(member);
+          const picked = this.#picked(state);
+          const titles = (await this.#panel.tracks(member, playlist.publicId))
+            .filter((t) => picked.includes(t.position))
+            .map((t) => t.title);
+          const n = await this.#panel.removeTracks(member, playlist.publicId, picked);
+          state.selected = [];
+          await this.#show(
+            interaction,
+            await this.#panel.detail(member, infoEmbed(removedSummary(n, titles))),
+          );
+          return;
+        }
+        case PANEL_IDS.move: {
+          const playlist = await this.#panel.current(member);
+          const [from] = this.#picked(state, 1);
+          const count = Number(playlist.trackCount);
+          const title = await this.#titleAt(member, playlist.publicId, from as number);
+          await interaction.showModal(this.#panel.modal('move', { title, max: count }));
+          return;
+        }
+        case PANEL_IDS.top:
+        case PANEL_IDS.bottom: {
+          await interaction.deferUpdate();
+          const playlist = await this.#panel.current(member);
+          const [from] = this.#picked(state, 1);
+          const to = parsed.action === PANEL_IDS.top ? 1 : MAX_TRACKS;
+          await this.#panel.moveTrack(member, playlist.publicId, from as number, to);
+          state.selected = [];
+          state.page = parsed.action === PANEL_IDS.top ? 1 : state.page;
+          await this.#show(
+            interaction,
+            await this.#panel.detail(
+              member,
+              infoEmbed(`↕ 第 ${from} 首移到了${to === 1 ? '最前面' : '最後面'}。`),
+            ),
+          );
+          return;
+        }
+        case PANEL_IDS.replace: {
+          const playlist = await this.#panel.current(member);
+          const [position] = this.#picked(state, 1);
+          const title = await this.#titleAt(member, playlist.publicId, position as number);
+          await interaction.showModal(this.#panel.modal('replace', { title }));
+          return;
+        }
+        case PANEL_IDS.insert: {
+          const playlist = await this.#panel.current(member);
+          await interaction.showModal(
+            this.#panel.modal('insert', { max: Number(playlist.trackCount) }),
+          );
+          return;
+        }
+        case PANEL_IDS.pprev:
+        case PANEL_IDS.pnext: {
+          await interaction.deferUpdate();
+          state.page += parsed.action === PANEL_IDS.pprev ? -1 : 1;
+          await this.#show(interaction, await this.#panel.detail(member));
+          return;
+        }
+        case PANEL_IDS.qpick: {
+          if (!interaction.isStringSelectMenu()) return;
+          await interaction.deferUpdate();
+          const picked = interaction.values
+            .map((v) => findTrack(session, v.slice(v.indexOf(':') + 1)))
+            .filter((t): t is Track => t !== null);
+          if (picked.length === 0) throw new MusicError('那些歌已經不在佇列裡了。');
+          state.pendingSave = picked;
+          await this.#show(interaction, await this.#panel.saveToView(member, picked.length));
+          return;
+        }
+        case PANEL_IDS.qsaveto: {
+          if (!interaction.isStringSelectMenu()) return;
+          await interaction.deferUpdate();
+          if (state.pendingSave.length === 0) throw this.#panel.expired();
           const choice = interaction.values[0] ?? '';
           const playlist =
             choice === '__new__'
-              ? await this.#findOrCreate(member, DEFAULT_PLAYLIST_NAME)
+              ? await this.#panel.findOrCreate(member, DEFAULT_PLAYLIST_NAME)
               : await this.#findById(member, choice);
-          await this.#addTrack(member, playlist, track);
-          await interaction.update({
+          const { saved, dup } = await this.#panel.savePending(member, playlist);
+          await interaction.editReply({
             embeds: [
-              infoEmbed(`❤️ 已把 **${track.title}** 存進「${playlist.name}」`, COLOR.queued),
+              infoEmbed(
+                `❤️ 存進「${playlist.name}」${saved} 首` +
+                  (dup > 0 ? `,${dup} 首本來就在裡面,略過。` : '。'),
+                COLOR.queued,
+              ),
             ],
             components: [],
           });
           return;
         }
-        case 'clear': {
-          await interaction.deferUpdate();
-          const res = await this.#client.listPlaylists({}, this.#opts(member));
-          for (const p of res.playlists) {
-            await this.#client.deletePlaylist({ playlistPublicId: p.publicId }, this.#opts(member));
-          }
-          await interaction.editReply({
-            embeds: [infoEmbed(`🧹 已刪掉 ${res.playlists.length} 個歌單。`)],
-            components: [],
-          });
-          return;
-        }
-        case 'play': {
-          if (!interaction.isStringSelectMenu()) return;
-          const voiceChannel = member.voice.channel;
-          if (!voiceChannel) {
-            await interaction.update({
-              embeds: [errorEmbed('先進一個語音頻道,我再把歌單排進去播。')],
-              components: [],
-            });
-            return;
-          }
-          await interaction.deferUpdate();
-          const playlist = await this.#findById(member, interaction.values[0] ?? '');
-          const res = await this.#client.listTracks(
-            { playlistPublicId: playlist.publicId },
-            this.#opts(member),
-          );
-          if (res.tracks.length === 0) {
-            await interaction.editReply({
-              embeds: [infoEmbed(`「${playlist.name}」是空的。`)],
-              components: [],
-            });
-            return;
-          }
-          const requester = {
-            id: member.id,
-            name: member.displayName,
-            avatarUrl: member.displayAvatarURL({ extension: 'png', size: 128 }),
-          };
-          const outcome = await this.#manager.enqueueResolved(
-            { guild: member.guild, voiceChannel, textChannelId: interaction.channelId, requester },
-            res.tracks.map((t) => toTrack(t, requester)),
-          );
-          await interaction.editReply({
-            embeds: [queuedEmbed(outcome.tracks, outcome.position, playlist.name)],
-            components: [],
-          });
-          return;
-        }
-        case 'cancel':
-          await interaction.update({ embeds: [infoEmbed('已取消。')], components: [] });
-          return;
         default:
           await interaction.reply({
             embeds: [errorEmbed('這個元件我不認得。')],
@@ -560,25 +691,146 @@ export class PlaylistCommands {
           });
       }
     } catch (err) {
-      await this.#report(
-        err,
-        member,
-        async (embed, components) => {
-          if (interaction.deferred || interaction.replied) {
-            await interaction.editReply({ embeds: [embed], components }).catch(() => undefined);
-          } else {
-            await interaction.update({ embeds: [embed], components }).catch(() => undefined);
-          }
-        },
-        true,
-      );
+      await this.#reportInteraction(err, interaction);
+    }
+  }
+
+  /** `music:plm:*` 的彈窗送出。 */
+  async handleModal(interaction: ModalSubmitInteraction<'cached'>): Promise<void> {
+    const action = parseModalId(interaction.customId);
+    const member = interaction.member;
+    const state = this.#panel.state(member);
+    if (!action) {
+      await interaction.reply({
+        embeds: [errorEmbed('這個彈窗我不認得。')],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const field = (id: string) => interaction.fields.getTextInputValue(id).trim();
+    try {
+      switch (action) {
+        case 'new': {
+          await this.#ack(interaction);
+          const name = field('name');
+          const playlist = await this.#panel.findOrCreate(member, name);
+          state.playlistId = playlist.publicId;
+          state.page = 1;
+          state.selected = [];
+          await this.#show(
+            interaction,
+            await this.#panel.detail(member, infoEmbed(`📁 建好歌單「${playlist.name}」。`)),
+          );
+          return;
+        }
+        case 'rename': {
+          await this.#ack(interaction);
+          const playlist = await this.#panel.current(member);
+          const renamed = await this.#panel.rename(member, playlist.publicId, field('name'));
+          await this.#show(
+            interaction,
+            await this.#refresh(
+              member,
+              infoEmbed(`✏️ 「${playlist.name}」改名為「${renamed.name}」。`),
+            ),
+          );
+          return;
+        }
+        case 'move': {
+          await this.#ack(interaction);
+          const playlist = await this.#panel.current(member);
+          const [from] = this.#picked(state, 1);
+          const to = parsePosition(field('position'), MAX_TRACKS);
+          if (!to) throw new MusicError('位置要是 1 以上的整數。');
+          await this.#panel.moveTrack(member, playlist.publicId, from as number, to);
+          state.selected = [];
+          await this.#show(
+            interaction,
+            await this.#panel.detail(member, infoEmbed(`↕ 第 ${from} 首搬到了第 ${to} 位。`)),
+          );
+          return;
+        }
+        case 'replace': {
+          await this.#ack(interaction, '🔎 解析中…');
+          const playlist = await this.#panel.current(member);
+          const [position] = this.#picked(state, 1);
+          const resolution = await this.#manager.ytdlp.resolve(field('query'));
+          const track = resolution.tracks[0];
+          if (!track) throw new MusicError('找不到這首歌。');
+          await this.#panel.replaceTrack(member, playlist.publicId, position as number, track);
+          state.selected = [];
+          await this.#show(
+            interaction,
+            await this.#panel.detail(
+              member,
+              infoEmbed(`🔁 第 ${position} 首換成了 **${track.title}**。`),
+            ),
+          );
+          return;
+        }
+        case 'insert': {
+          await this.#ack(interaction, '🔎 解析中…');
+          const playlist = await this.#panel.current(member);
+          const raw = field('position');
+          const position = raw ? parsePosition(raw, MAX_TRACKS) : 0;
+          if (position === null) throw new MusicError('位置要是 1 以上的整數,或留空。');
+          const result = await this.#panel.insert(member, playlist, field('query'), position);
+          state.selected = [];
+          if (position > 0) state.page = Math.ceil(position / LIMITS.selectOptions);
+          await this.#show(
+            interaction,
+            await this.#panel.detail(
+              member,
+              infoEmbed(insertSummary(playlist, result, position), COLOR.queued),
+            ),
+          );
+          return;
+        }
+        default:
+          return;
+      }
+    } catch (err) {
+      await this.#reportInteraction(err, interaction);
     }
   }
 
   // ── 內部 ───────────────────────────────────────────────────────────────
 
-  #opts(member: GuildMember): { headers: Record<string, string> } {
-    return { headers: actingHeaders(member.id) };
+  /** 彈窗送出的 ack:先讓原面板顯示一句進度(解析要幾秒),之後 editReply 換成結果。 */
+  async #ack(interaction: ModalSubmitInteraction<'cached'>, progress?: string): Promise<void> {
+    if (!interaction.isFromMessage()) {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (progress) {
+      await interaction.update({ embeds: [infoEmbed(progress)], components: [] });
+    } else {
+      await interaction.deferUpdate();
+    }
+  }
+
+  /** 把面板畫到原本那則(已 defer / update 過的)訊息上。 */
+  async #show(interaction: PanelInteraction, view: PanelView): Promise<void> {
+    await interaction.editReply({ embeds: view.embeds, components: view.components });
+  }
+
+  /** 依目前在哪一層重畫(第一層按鈕作用在記住的歌單上,做完留在第一層)。 */
+  async #refresh(member: GuildMember, notice: APIEmbed): Promise<PanelView> {
+    return this.#panel.overview(member, notice);
+  }
+
+  /** 第二層勾選的位置;exact 給了就要剛好那麼多首。 */
+  #picked(state: { selected: number[] }, exact?: number): number[] {
+    if (state.selected.length === 0) throw new MusicError('先在下拉勾選歌曲。');
+    if (exact !== undefined && state.selected.length !== exact)
+      throw new MusicError(`這個動作一次只能勾 ${exact} 首。`);
+    return state.selected;
+  }
+
+  async #titleAt(member: GuildMember, playlistId: string, position: number): Promise<string> {
+    const hit = (await this.#panel.tracks(member, playlistId)).find((t) => t.position === position);
+    if (!hit) throw new MusicError('那首歌已經不在歌單裡了,請重新勾選。');
+    return `${position}. ${hit.title}`;
   }
 
   async #usage(ctx: CommandContext, pattern: string): Promise<void> {
@@ -588,126 +840,58 @@ export class PlaylistCommands {
   }
 
   async #find(member: GuildMember, name: string): Promise<MusicPlaylist> {
-    const res = await this.#client.listPlaylists({}, this.#opts(member));
+    const lists = await this.#panel.playlists(member);
     const wanted = name.trim().toLowerCase();
-    const hit = res.playlists.find((p) => p.name.toLowerCase() === wanted);
+    const hit = lists.find((p) => p.name.toLowerCase() === wanted);
     if (!hit) {
       throw new MusicError(
-        res.playlists.length === 0
+        lists.length === 0
           ? '你還沒有任何歌單。用 `/playlist create <名稱>` 建一個。'
-          : `沒有叫「${name}」的歌單。你的歌單:${res.playlists.map((p) => p.name).join('、')}`,
+          : `沒有叫「${name}」的歌單。你的歌單:${lists.map((p) => p.name).join('、')}`,
       );
     }
     return hit;
   }
 
   async #findById(member: GuildMember, publicId: string): Promise<MusicPlaylist> {
-    const res = await this.#client.listPlaylists({}, this.#opts(member));
-    const hit = res.playlists.find((p) => p.publicId === publicId);
+    const hit = (await this.#panel.playlists(member)).find((p) => p.publicId === publicId);
     if (!hit) throw new MusicError('那個歌單已經不存在了。');
     return hit;
   }
 
-  async #findOrCreate(member: GuildMember, name: string): Promise<MusicPlaylist> {
-    const res = await this.#client.listPlaylists({}, this.#opts(member));
-    const wanted = name.trim().toLowerCase();
-    const hit = res.playlists.find((p) => p.name.toLowerCase() === wanted);
-    if (hit) return hit;
-    const created = await this.#client.createPlaylist({ name: name.trim() }, this.#opts(member));
-    if (!created.playlist) throw new MusicError('建歌單時 hestia 沒有回資料。');
-    return created.playlist;
-  }
-
-  async #addTrack(member: GuildMember, playlist: MusicPlaylist, track: Track): Promise<void> {
-    await this.#client.addTrack(
-      {
-        playlistPublicId: playlist.publicId,
-        source: 'youtube',
-        sourceId: track.id,
-        title: track.title,
-        uploader: track.uploader,
-        durationMs: BigInt(track.durationMs),
-        thumbnailUrl: track.thumbnailUrl,
-      },
-      this.#opts(member),
-    );
-  }
-
-  /** 整個 YouTube 清單匯進歌單。受每單 100 首的上限,塞不下的告訴使用者。 */
-  async #import(member: GuildMember, name: string, url: string): Promise<string> {
-    const resolution = await this.#manager.ytdlp.resolve(url);
-    const playlist = await this.#findOrCreate(member, name);
-    const room = Math.max(0, MAX_TRACKS - Number(playlist.trackCount));
-    const candidates = resolution.tracks.slice(0, room);
-    let added = 0;
-    for (const t of candidates) {
-      try {
-        await this.#client.addTrack(
-          {
-            playlistPublicId: playlist.publicId,
-            source: 'youtube',
-            sourceId: t.id,
-            title: t.title,
-            uploader: t.uploader,
-            durationMs: BigInt(t.durationMs),
-            thumbnailUrl: t.thumbnailUrl,
-          },
-          this.#opts(member),
-        );
-        added += 1;
-      } catch (err) {
-        // 滿了就停,其他錯誤記下來繼續(一首壞掉不該讓整批失敗)。
-        if (err instanceof ConnectError && err.code === Code.ResourceExhausted) break;
-        this.#log.warn('匯入曲目失敗', { track_id: t.id, error: String(err) });
-      }
-    }
-    const skipped = resolution.tracks.length - added;
-    return [
-      `📥 匯入「${playlist.name}」:加了 **${added}** 首` +
-        (resolution.playlistTitle ? `(來源:${resolution.playlistTitle})` : ''),
-      skipped > 0 ? `有 ${skipped} 首沒放進去:歌單上限每單 ${MAX_TRACKS} 首。` : null,
-    ]
-      .filter(Boolean)
-      .join('\n');
-  }
-
   async #listEmbed(member: GuildMember): Promise<APIEmbed> {
-    const res = await this.#client.listPlaylists({}, this.#opts(member));
-    if (res.playlists.length === 0) {
+    const lists = await this.#panel.playlists(member);
+    if (lists.length === 0) {
       return infoEmbed(
-        `你還沒有歌單。\n• \`/playlist create <名稱>\` 建一個\n• 播歌時按面板的 ❤️,或 \`/playlist add <名稱>\` 存進去\n• \`/playlist import <名稱> <YouTube 清單網址>\` 整串匯入`,
+        `你還沒有歌單。\n• \`/playlist create <名稱>\` 建一個,或按面板的 📂 開管理面板\n• 播歌時按面板的 ❤️,或 \`/playlist add <名稱>\` 存進去\n• \`/playlist import <名稱> <YouTube 清單網址>\` 整串匯入`,
       );
     }
     return {
       color: COLOR.neutral,
-      title: `${member.displayName} 的歌單(${res.playlists.length}/${MAX_PLAYLISTS})`,
-      description: res.playlists
+      title: `${member.displayName} 的歌單(${lists.length}/${MAX_PLAYLISTS})`,
+      description: lists
         .map(
           (p) =>
             `**${p.name}** · ${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
         )
         .join('\n'),
-      footer: { text: '/playlist play <名稱> 整個排進佇列 · /playlist show <名稱> 看內容' },
+      footer: { text: '按面板的 📂 或 /playlist panel 開管理面板' },
     };
   }
 
   async #tracksEmbed(member: GuildMember, playlist: MusicPlaylist): Promise<APIEmbed> {
-    const res = await this.#client.listTracks(
-      { playlistPublicId: playlist.publicId },
-      this.#opts(member),
-    );
-    const shown = res.tracks.slice(0, 20);
+    const tracks = await this.#panel.tracks(member, playlist.publicId);
+    const shown = tracks.slice(0, 25);
     const lines = shown.map(
       (t) =>
         `\`${String(t.position).padStart(2, ' ')}\` [${t.title.replace(/[[\]]/g, '')}](https://www.youtube.com/watch?v=${t.sourceId}) · ${formatDuration(Number(t.durationMs))}`,
     );
-    if (res.tracks.length > shown.length)
-      lines.push(`…還有 ${res.tracks.length - shown.length} 首`);
+    if (tracks.length > shown.length) lines.push(`…還有 ${tracks.length - shown.length} 首`);
     return {
       color: COLOR.neutral,
-      title: `${playlist.name}(${res.tracks.length}/${MAX_TRACKS})`,
+      title: `${playlist.name}(${tracks.length}/${MAX_TRACKS})`,
       description: lines.length > 0 ? lines.join('\n') : '是空的。',
-      footer: { text: `/playlist remove ${playlist.name} <第幾首> 拿掉一首` },
+      footer: { text: '按面板的 📂 開管理面板可以插入 / 搬動 / 抽換 / 多選刪除' },
     };
   }
 
@@ -717,6 +901,26 @@ export class PlaylistCommands {
       bindGuidanceView(this.#webBaseUrl, '歌單跟著平台帳號走,要先綁定'),
     ).payload;
     return { embeds: [...rendered.embeds], components: [...rendered.components] };
+  }
+
+  /** 面板 / 彈窗互動的錯誤:已經回過就 editReply,否則 update / reply。 */
+  async #reportInteraction(err: unknown, interaction: PanelInteraction): Promise<void> {
+    await this.#report(
+      err,
+      interaction.member,
+      async (embed, components) => {
+        if (interaction.deferred || interaction.replied) {
+          await interaction.editReply({ embeds: [embed], components }).catch(() => undefined);
+        } else if (interaction.isMessageComponent() || interaction.isFromMessage()) {
+          await interaction.update({ embeds: [embed], components }).catch(() => undefined);
+        } else {
+          await interaction
+            .reply({ embeds: [embed], components, flags: MessageFlags.Ephemeral })
+            .catch(() => undefined);
+        }
+      },
+      true,
+    );
   }
 
   /**
@@ -759,13 +963,13 @@ export class PlaylistCommands {
     if (err instanceof ConnectError) {
       switch (err.code) {
         case Code.NotFound:
-          return errorEmbed('沒有這個歌單(或它不是你的)。');
+          return errorEmbed('沒有這個歌單或這個位置(或它不是你的)。');
         case Code.ResourceExhausted:
           return errorEmbed(`已達上限:每人 ${MAX_PLAYLISTS} 個歌單、每個歌單 ${MAX_TRACKS} 首。`);
         case Code.AlreadyExists:
           return errorEmbed('已經有同名的歌單了。');
         case Code.InvalidArgument:
-          return errorEmbed('名稱或內容不合法(歌單名稱 1–40 字)。');
+          return errorEmbed('名稱或內容不合法(歌單名稱 1–40 字、位置 1 起算)。');
         case Code.Unimplemented:
           return errorEmbed('平台端還沒更新到有歌單的版本。');
         default:
@@ -780,17 +984,7 @@ export class PlaylistCommands {
   }
 }
 
-function toTrack(t: MusicTrack, requestedBy: Track['requestedBy']): Track {
-  return {
-    id: t.sourceId,
-    url: `https://www.youtube.com/watch?v=${t.sourceId}`,
-    title: t.title,
-    uploader: t.uploader,
-    durationMs: Number(t.durationMs),
-    thumbnailUrl: t.thumbnailUrl || `https://i.ytimg.com/vi/${t.sourceId}/hqdefault.jpg`,
-    requestedBy,
-  };
-}
+// ── 純函式 ───────────────────────────────────────────────────────────────
 
 /** 按 ❤️ 當下的那首,可能已經換歌了:到佇列與歷史裡找。 */
 function findTrack(session: GuildSession | undefined, id: string): Track | null {
@@ -799,24 +993,40 @@ function findTrack(session: GuildSession | undefined, id: string): Track | null 
   return session.queue.find((t) => t.id === id) ?? session.history.find((t) => t.id === id) ?? null;
 }
 
-function confirmRows(): Rows {
+/** `3 5,7` → [3, 5, 7];不合法的略過。 */
+export function parsePositions(args: readonly string[]): number[] {
+  return args
+    .join(' ')
+    .split(/[\s,]+/)
+    .map((v) => Number.parseInt(v, 10))
+    .filter((n) => Number.isInteger(n) && n >= 1);
+}
+
+type InsertResult = Awaited<ReturnType<PlaylistPanel['insert']>>;
+
+function importSummary(playlist: MusicPlaylist, r: InsertResult): string {
   return [
-    {
-      type: ComponentType.ActionRow,
-      components: [
-        {
-          type: ComponentType.Button,
-          style: ButtonStyle.Danger,
-          custom_id: `${COMPONENT_PREFIX}pl:clear`,
-          label: '全部刪掉',
-        },
-        {
-          type: ComponentType.Button,
-          style: ButtonStyle.Secondary,
-          custom_id: `${COMPONENT_PREFIX}pl:cancel`,
-          label: '取消',
-        },
-      ],
-    },
-  ];
+    `📥 匯入「${playlist.name}」:加了 **${r.added}** 首` + (r.source ? `(來源:${r.source})` : ''),
+    r.skipped > 0 ? `有 ${r.skipped} 首沒放進去:歌單上限每單 ${MAX_TRACKS} 首。` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function insertSummary(playlist: MusicPlaylist, r: InsertResult, position: number): string {
+  if (r.added === 0) return `沒有加進任何歌:「${playlist.name}」已經滿了(${MAX_TRACKS} 首)。`;
+  const where = position > 0 ? `第 ${position} 位` : '最後';
+  const what = r.added === 1 && r.first ? `**${r.first.title}**` : `**${r.added}** 首`;
+  return [
+    `➕ 把 ${what} 插進「${playlist.name}」${where}` + (r.source ? `(來源:${r.source})` : ''),
+    r.skipped > 0 ? `有 ${r.skipped} 首沒放進去:歌單上限每單 ${MAX_TRACKS} 首。` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function removedSummary(n: number, titles: readonly string[]): string {
+  const shown = titles.slice(0, 10).map((t) => `• ${clamp(t, 60)}`);
+  if (titles.length > shown.length) shown.push(`…還有 ${titles.length - shown.length} 首`);
+  return `🗑 拿掉了 ${n} 首:\n${shown.join('\n')}`;
 }
