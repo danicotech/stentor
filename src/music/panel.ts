@@ -24,7 +24,14 @@ import {
 } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
-import { CARD_FILENAME, renderCard, resolveCardStyle, type CardChoice } from './card.ts';
+import {
+  CARD_FILENAME,
+  IDLE_FILENAME,
+  renderCard,
+  renderIdleCard,
+  resolveCardStyle,
+  type CardChoice,
+} from './card.ts';
 import { panelComponents } from './components.ts';
 import { COLOR, errorEmbed, formatDuration, loopLabel, trackLink } from './embeds.ts';
 import type { MusicManager } from './manager.ts';
@@ -98,17 +105,35 @@ export async function panelPayload(
   const footer = session.lastAction ? [text(`-# ${session.lastAction}`)] : [];
 
   if (!track) {
+    // 2026-10-31 使用者反映純文字太不明顯:放一張同尺寸的閒置圖,標題也放大。
+    let idleFiles: AttachmentBuilder[] = [];
+    let idleMedia: APIContainerComponent['components'] = [];
+    try {
+      const image = await renderIdleCard(session.guildId, session.lastAction ?? undefined, log);
+      idleFiles = [new AttachmentBuilder(image, { name: IDLE_FILENAME })];
+      idleMedia = [
+        {
+          type: ComponentType.MediaGallery,
+          items: [{ media: { url: `attachment://${IDLE_FILENAME}` } }],
+        },
+      ];
+    } catch (err) {
+      log?.warn('閒置圖畫不出來,退回文字面板', {
+        error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+      });
+    }
     return {
       flags: MessageFlags.IsComponentsV2,
       components: [
         container(COLOR.neutral, [
-          text('### 沒有在播的歌\n用 `/play` 或 `!p 關鍵字` 點歌。'),
+          text('## ⏸ 沒有在播的歌\n用 `/play` 或 `!p 關鍵字` 點歌,或按下面 📂 **我的歌單**。'),
+          ...idleMedia,
           ...footer,
           { type: ComponentType.Separator, divider: true, spacing: SeparatorSpacingSize.Small },
           ...rows,
         ]),
       ],
-      files: [],
+      files: idleFiles,
     };
   }
 

@@ -16,6 +16,7 @@ import type { Track } from './types.ts';
 
 export { CARD_STYLE_LABEL, CARD_STYLES, type CardStyle } from './card-styles.ts';
 export { CARD_HEIGHT, CARD_WIDTH, type CardInput } from './card-draw.ts';
+import { drawIdleCard } from './card-styles.ts';
 
 /** 伺服器可以選一款固定的,或 'random':每首歌換一款(2026-10-31 使用者要求,預設)。 */
 export type CardChoice = CardStyle | 'random';
@@ -145,6 +146,24 @@ export async function avatarFor(url: string): Promise<Image | null> {
 }
 
 // ── 入口 ────────────────────────────────────────────────────────────────
+
+export const IDLE_FILENAME = 'idle.webp';
+
+/**
+ * 沒在播的時候放在面板上的圖:同樣 1200×420,深暗星空上一句大字。
+ * 2026-10-31 使用者反映純文字的「沒有在播的歌」太不明顯;面板有圖才站得住。
+ */
+export async function renderIdleCard(
+  seed: string,
+  lastAction?: string,
+  log?: Logger,
+): Promise<Buffer> {
+  ensureFonts(log);
+  const canvas = createCanvas(CARD_WIDTH, CARD_HEIGHT);
+  const ctx = canvas.getContext('2d');
+  drawIdleCard(ctx, seed, lastAction);
+  return canvas.encode('webp', 88);
+}
 
 /** 畫一張卡片,回 WebP。封面 / 頭像抓不到就畫佔位,不會丟例外。 */
 export async function renderCard(

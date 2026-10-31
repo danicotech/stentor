@@ -77,6 +77,67 @@ const H = CARD_HEIGHT;
 
 // ── vinyl:唱片機・星空 ──────────────────────────────────────────────────
 
+/** 沒在播:深暗星空 + 暗掉的唱片 + 一句大字。 */
+export function drawIdleCard(ctx: Ctx, seed: string, lastAction?: string): void {
+  const bg = ctx.createLinearGradient(0, H, W, 0);
+  bg.addColorStop(0, '#04061A');
+  bg.addColorStop(0.6, '#070C28');
+  bg.addColorStop(1, '#0B1236');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  drawStarfield(ctx, W, H, seed, 160, { sparkles: 2, dim: 0.5 });
+
+  // 左邊一張停下來的唱片,很暗,只是個記號
+  const cx = 230;
+  const cy = 210;
+  const R = 150;
+  ctx.save();
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fillStyle = '#05081A';
+  ctx.fill();
+  ctx.lineWidth = 1;
+  for (let r = 40; r < R; r += 9) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = rgba(PALETTE.sky300, 0.12);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(cx, cy, 44, 0, Math.PI * 2);
+  ctx.fillStyle = PALETTE.sky700;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.fillStyle = '#04061A';
+  ctx.fill();
+  ctx.restore();
+
+  // 暫停符號蓋在唱片上
+  ctx.fillStyle = rgba(PALETTE.sky300, 0.85);
+  roundRect(ctx, cx - 34, cy - 40, 24, 80, 6);
+  ctx.fill();
+  roundRect(ctx, cx + 10, cy - 40, 24, 80, 6);
+  ctx.fill();
+
+  const x = 440;
+  drawLabel(ctx, 'NOTHING PLAYING', x, 128, PALETTE.sky300);
+  ctx.fillStyle = PALETTE.white;
+  ctx.font = `bold 64px ${FONT_TEXT}`;
+  ctx.fillText('沒有在播的歌', x, 212);
+  ctx.fillStyle = PALETTE.sky300;
+  ctx.font = `28px ${FONT_TEXT}`;
+  ctx.fillText('用 /play 或 !p 關鍵字 點歌,或按「我的歌單」', x, 262);
+  if (lastAction) {
+    // canvas 沒有 emoji 字型,面板紀錄開頭的符號會變方框,畫圖時去掉
+    const plain = lastAction.replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '').trim();
+    ctx.fillStyle = rgba(PALETTE.sky300, 0.7);
+    ctx.font = `22px ${FONT_TEXT}`;
+    ctx.fillText(fitText(ctx, plain, W - x - 60), x, 330);
+  }
+}
+
 function drawVinyl(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Image | null): void {
   // 2026-10-31 使用者反映極光帶對比太強、眼睛痛:改成深暗星空——
   // 近黑的深靛藍底、星點調暗、沒有極光,只留一道很淡的銀河。
