@@ -365,7 +365,7 @@ export class PlaylistPanel {
             description: lists
               .map(
                 (p) =>
-                  `${p.publicId === picked?.publicId ? '▸' : '•'} **${p.name}** · ${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
+                  `${p.publicId === picked?.publicId ? '▸' : '•'} **${p.name}** · ${playlistSummary(p)}`,
               )
               .join('\n'),
             footer: {
@@ -389,10 +389,7 @@ export class PlaylistPanel {
             options: lists.slice(0, LIMITS.selectOptions).map((p) => ({
               value: p.publicId,
               label: clamp(p.name, LIMITS.selectOptionLabel),
-              description: clamp(
-                `${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
-                LIMITS.selectOptionDescription,
-              ),
+              description: clamp(`${playlistSummary(p)}`, LIMITS.selectOptionDescription),
             })),
           },
         ],
@@ -583,10 +580,7 @@ export class PlaylistPanel {
     const options = lists.slice(0, LIMITS.selectOptions - 1).map((p) => ({
       value: p.publicId,
       label: clamp(p.name, LIMITS.selectOptionLabel),
-      description: clamp(
-        `${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
-        LIMITS.selectOptionDescription,
-      ),
+      description: clamp(`${playlistSummary(p)}`, LIMITS.selectOptionDescription),
     }));
     options.push({
       value: '__new__',
@@ -764,6 +758,16 @@ export function toTrack(t: MusicTrack, requestedBy: Track['requestedBy']): Track
     thumbnailUrl: t.thumbnailUrl || `https://i.ytimg.com/vi/${t.sourceId}/hqdefault.jpg`,
     requestedBy,
   };
+}
+
+/**
+ * 歌單的「幾首 · 總長」。空歌單只寫 0 首:formatDuration(0) 是給單曲用的「直播」,
+ * 放在總長上會讓空歌單看起來像一場直播。
+ */
+export function playlistSummary(p: Pick<MusicPlaylist, 'trackCount' | 'totalDurationMs'>): string {
+  const count = Number(p.trackCount);
+  if (count === 0) return '0 首';
+  return `${count} 首 · ${formatDuration(Number(p.totalDurationMs))}`;
 }
 
 export function parsePosition(raw: string, max: number): number | null {

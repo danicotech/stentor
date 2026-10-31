@@ -37,6 +37,7 @@ import {
   PlaylistPanel,
   parseModalId,
   parsePosition,
+  playlistSummary,
   type PanelView,
   type Rows,
 } from './playlist-panel.ts';
@@ -890,12 +891,7 @@ export class PlaylistCommands {
     return {
       color: COLOR.neutral,
       title: `${member.displayName} 的歌單(${lists.length}/${MAX_PLAYLISTS})`,
-      description: lists
-        .map(
-          (p) =>
-            `**${p.name}** · ${p.trackCount} 首 · ${formatDuration(Number(p.totalDurationMs))}`,
-        )
-        .join('\n'),
+      description: lists.map((p) => `**${p.name}** · ${playlistSummary(p)}`).join('\n'),
       footer: { text: '按面板的 📂 或 /playlist panel 開管理面板' },
     };
   }

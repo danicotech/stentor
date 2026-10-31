@@ -7,7 +7,12 @@ import { describe, test } from 'node:test';
 import { buttonId, parseComponentId, QUEUE_PREFIX } from '../src/music/components.ts';
 import { formatDuration } from '../src/music/embeds.ts';
 import { progressBar } from '../src/music/panel.ts';
-import { panelId, parseModalId, parsePosition } from '../src/music/playlist-panel.ts';
+import {
+  panelId,
+  parseModalId,
+  parsePosition,
+  playlistSummary,
+} from '../src/music/playlist-panel.ts';
 import { parsePositions } from '../src/music/playlists.ts';
 import { explainFailure, isUrl } from '../src/music/ytdlp.ts';
 
@@ -92,6 +97,11 @@ describe('music/playlist-panel ids and positions', () => {
     assert.equal(parsePosition('0', 100), null);
     assert.equal(parsePosition('abc', 100), null);
     assert.equal(parsePosition('', 100), null);
+  });
+
+  test('playlistSummary does not call an empty playlist a live stream', () => {
+    assert.equal(playlistSummary({ trackCount: 0n, totalDurationMs: 0n }), '0 首');
+    assert.equal(playlistSummary({ trackCount: 2n, totalDurationMs: 125_000n }), '2 首 · 2:05');
   });
 
   test('parsePositions accepts spaces and commas, drops junk', () => {
