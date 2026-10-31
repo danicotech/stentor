@@ -130,8 +130,14 @@ export function drawIdleCard(ctx: Ctx, seed: string, lastAction?: string): void 
   ctx.font = `28px ${FONT_TEXT}`;
   ctx.fillText('用 /play 或 !p 關鍵字 點歌,或按「我的歌單」', x, 262);
   if (lastAction) {
-    // canvas 沒有 emoji 字型,面板紀錄開頭的符號會變方框,畫圖時去掉
-    const plain = lastAction.replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '').trim();
+    // canvas 沒有 emoji 字型,動作符號與暱稱裡的 emoji(含旗幟、膚色、鍵帽、ZWJ 組合)會變方框,畫圖時去掉
+    const plain = lastAction
+      .replace(
+        /\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200D|\u20E3|\uFE0F|[\u{E0020}-\u{E007F}]/gu,
+        '',
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
     ctx.fillStyle = rgba(PALETTE.sky300, 0.7);
     ctx.font = `22px ${FONT_TEXT}`;
     ctx.fillText(fitText(ctx, plain, W - x - 60), x, 330);
