@@ -7,6 +7,7 @@
 //
 // 這裡不該出現任何活動規則。判準見 scripts/check-boundaries.mjs。
 
+import { startHealthServer } from './shared/health.ts';
 import { loadConfig, redact } from './config/env.ts';
 import { createLogger } from './shared/log.ts';
 import { buildRegistry } from './routing/bootstrap.ts';
@@ -93,6 +94,15 @@ async function main(): Promise<void> {
     log,
   });
   new MusicPanel({ client: gateway.client, manager: musicManager, log });
+  let pullerRunning = false;
+  const healthPort = process.env.STENTOR_HEALTH_PORT;
+  const health =
+    healthPort === undefined
+      ? undefined
+      : await startHealthServer(
+          Number(healthPort),
+          () => gateway.client.isReady() && pullerRunning,
+        );
 
   const announcements = new AnnouncementDispatcher({
     publisher: gateway.publisher,
@@ -129,7 +139,9 @@ async function main(): Promise<void> {
 
   // 取貨迴圈放在最後:先確定 Discord 連上、頻道可用,再開始認領事件。
   // 反過來的話,認領到的公告會因為還沒登入而貼不出去,白白吃掉一次可見性逾時。
+  pullerRunning = true;
   void puller.run().catch((err: unknown) => {
+    pullerRunning = false;
     log.error('公告取貨迴圈異常結束', {
       error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
     });
@@ -137,6 +149,8 @@ async function main(): Promise<void> {
 
   const shutdown = (signal: string): void => {
     log.info('收到關機訊號', { signal });
+    pullerRunning = false;
+    health?.close();
     clearInterval(flushTimer);
     puller.stop();
     musicManager.destroyAll();
