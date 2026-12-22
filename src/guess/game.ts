@@ -91,7 +91,8 @@ export interface Turn {
   dueAt: number;
 }
 
-export type EndReason = 'solved' | 'time' | 'tries' | 'idle' | 'forfeit' | 'voted' | 'left';
+export type EndReason =
+  'solved' | 'time' | 'tries' | 'idle' | 'forfeit' | 'voted' | 'left' | 'passed';
 
 export interface Outcome {
   readonly reason: EndReason;
@@ -238,7 +239,7 @@ export class GuessGame {
    * 倒數模式的時間接著算,不然 PASS 等於多買一輪時間;得分也照這一輪總共用掉的時間。
    * 次數模式沒有倒數,換題後次數重新算。
    */
-  pass(id: string, seq: number, person: Person, now: number): Person | null {
+  pass(id: string, seq: number, person: Person, now: number): Outcome | null {
     if (!this.canPass(id, seq)) return null;
     const old = this.turn as Turn;
     const timed = this.settings.limit.kind === 'time';
@@ -247,7 +248,14 @@ export class GuessGame {
     (this.player(id) as Player).passesLeft -= 1;
     this.#silent = 0;
     this.#open(person, timed ? old.startedAt : now, old.skips);
-    return old.person;
+    return {
+      reason: 'passed',
+      playerId: id,
+      person: old.person,
+      points: 0,
+      tries: old.entries.length,
+      elapsedMs: now - old.startedAt,
+    };
   }
 
   forfeit(id: string, seq: number, now: number): boolean {

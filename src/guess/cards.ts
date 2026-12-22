@@ -498,6 +498,7 @@ const HEADLINE: Readonly<Record<EndReason, (name: string) => string>> = {
   forfeit: (name) => `${name} 棄權`,
   voted: (name) => `大家投票跳過 ${name}`,
   left: (name) => `${name} 這一輪結束`,
+  passed: (name) => `${name} 用了 PASS`,
 };
 
 export async function revealCard(game: GuessGame, outcome: Outcome, art: Art): Promise<Buffer> {
@@ -546,6 +547,11 @@ export async function revealCard(game: GuessGame, outcome: Outcome, art: Art): P
   let x = 60;
   x += pill(ctx, person.work || GROUP_LABEL[person.group], x, 596, PALETTE.aqua, 22, 360) + 12;
   if (outcome.tries > 0) x += pill(ctx, `猜了 ${outcome.tries} 次`, x, 596, PALETTE.sky300) + 12;
+  if (outcome.reason === 'passed') {
+    // 還是同一個人的回合:沒有得分,也還沒輪到下一位。
+    text(ctx, '換一題，繼續猜', 1140, 617, 26, PALETTE.white, { align: 'right', max: 330 });
+    return encode(canvas);
+  }
   pill(ctx, `花了 ${duration(outcome.elapsedMs)}`, x, 596, PALETTE.sky300);
 
   text(ctx, `+${outcome.points}`, 1140, 500, 104, won ? PALETTE.amber : PALETTE.sky300, {

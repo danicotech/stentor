@@ -227,7 +227,7 @@ describe('一場遊戲', () => {
     const first = turnOf(game).seq;
     game.submit('a', first, '他是男生嗎？', 10_000);
     assert.equal(game.pass('b', first, person('新題'), 20_000), null, '不是輪到的人');
-    assert.equal(game.pass('a', first, person('新題'), 20_000)?.name, '貝吉塔');
+    assert.equal(game.pass('a', first, person('新題'), 20_000)?.person.name, '貝吉塔');
     const turn = turnOf(game);
     assert.deepEqual(
       [turn.playerId, turn.person.name, turn.entries.length, turn.dueAt],

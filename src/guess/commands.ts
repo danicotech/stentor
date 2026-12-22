@@ -49,6 +49,7 @@ import {
   GuessGame,
   MAX_PLAYERS,
   REVEAL_MS,
+  type Outcome,
   type Profile,
   type Settings,
   type Turn,
@@ -85,6 +86,12 @@ interface Question {
   readonly art: Awaited<ReturnType<typeof loadArt>>;
 }
 
+/** 一張答案卡要畫的東西。 */
+interface Reveal {
+  readonly outcome: Outcome;
+  readonly art: Question['art'];
+}
+
 interface Room {
   readonly id: string;
   readonly channel: GuildTextBasedChannel;
@@ -100,7 +107,6 @@ interface Room {
   panel: Message | null;
   /** 畫面貼出後又來了幾則聊天。 */
   buried: number;
-  notice: string;
   missing: Set<string>;
   timer: NodeJS.Timeout | null;
   ticker: NodeJS.Timeout | null;
@@ -233,7 +239,6 @@ export class GuessCommands {
     }
     // 勝負已經定了:後續先排好再等 Discord 回應,回應失敗也不能讓整場停住。
     const acked = this.#acked(interaction.deferUpdate());
-    room.notice = '';
     if (room.game.stage === 'reveal') this.#revealed(room);
     else {
       this.#arm(room);
@@ -464,7 +469,6 @@ export class GuessCommands {
       switching: false,
       panel: null,
       buried: 0,
-      notice: '',
       missing: new Set(),
       timer: null,
       ticker: null,
@@ -562,18 +566,18 @@ export class GuessCommands {
     }
   }
 
-  async #turnStarted(room: Room, question: Question, skipped?: Person): Promise<void> {
+  async #turnStarted(room: Room, question: Question, skipped?: Outcome): Promise<void> {
     const { turn } = room.game;
     if (!turn) return;
     // 新題的狀態與計時全部先換好,才去等 Discord。等待的時候這題可能已經到期、
     // 有人退出或整場被結束,那邊排好的計時器不能再被這裡蓋掉。
     this.#clearSecrets(room);
+    const oldArt = room.question?.art ?? null;
     room.question = question;
     room.secret = secretCard(room.game, turn, question.art);
     // 先掛一個處理器:沒有人按「看答案」之前畫圖就失敗的話,不該變成 unhandled rejection。
     room.secret.catch((err: unknown) => this.#log.warn('答案卡畫不出來', { error: String(err) }));
     room.upcoming = this.#prepare(room);
-    room.notice = skipped ? `已 PASS，剛才的答案是 **${personLabel(skipped)}**` : '';
     room.missing.clear();
     room.ping = true;
     this.#arm(room);
@@ -581,14 +585,13 @@ export class GuessCommands {
     void this.#deliver(room, turn).catch((err: unknown) =>
       this.#log.warn('答案推送失敗', { error: String(err) }),
     );
-    await this.#retirePanel(room, skipped ? '這題已經 PASS，換題了。' : undefined);
+    await this.#retirePanel(room, skipped && { outcome: skipped, art: oldArt });
     this.#refresh(room);
   }
 
   #revealed(room: Room): void {
     this.#stopTimers(room);
     this.#clearSecrets(room);
-    room.notice = '';
     room.missing.clear();
     room.timer = this.#later(this.#revealMs, () => this.#next(room));
     this.#refresh(room, { bottom: true });
@@ -635,9 +638,12 @@ export class GuessCommands {
     this.#log.info('猜人名提前收場', { channel_id: room.channel.id, reason });
     this.#clearSecrets(room);
     await this.#settled(room);
-    await room.panel
-      ?.edit({ content: reason, components: [], attachments: [] })
-      .catch(() => undefined);
+    // 換題的空窗沒有「目前的畫面」,另外貼一則,不然頻道裡的人不知道已經收場。
+    await (
+      room.panel
+        ? room.panel.edit({ content: reason, components: [], attachments: [] })
+        : room.channel.send({ content: reason })
+    ).catch(() => undefined);
   }
 
   // ── 計時 ─────────────────────────────────────────────────────────────
@@ -863,7 +869,6 @@ export class GuessCommands {
       if (game.settings.limit.kind === 'time') {
         lines[0] += ` <t:${Math.floor(turn.dueAt / 1000)}:R> 時間到`;
       }
-      if (room.notice) lines.push(room.notice);
       if (room.missing.size > 0) {
         const names = [...room.missing].map((id) => `<@${id}>`).join(' ');
         lines.push(`${names} 請按「看答案」，你還沒收到這題的答案`);
@@ -896,19 +901,43 @@ export class GuessCommands {
     }
   }
 
-  /** 目前的訊息留在頻道當紀錄,只拿掉按鈕;接下來會貼新的一則。 */
-  async #retirePanel(room: Room, content?: string): Promise<void> {
+  /**
+   * 目前的訊息留在頻道當紀錄,接下來會貼新的一則。
+   * PASS 掉的那一題要換成答案卡;其餘只拿掉按鈕。
+   */
+  async #retirePanel(room: Room, passed?: Reveal): Promise<void> {
     room.moving = true;
-    await this.#settled(room);
-    room.moving = false;
-    // 已經收場的話,這則訊息要留給收場說明用。
-    if (room.closed) return;
-    const old = room.panel;
-    room.panel = null;
-    if (!old) return;
-    void old
-      .edit({ components: [], ...(content === undefined ? {} : { content }) })
-      .catch(() => undefined);
+    try {
+      await this.#settled(room);
+      // 已經收場的話,這則訊息要留給收場說明用。
+      if (room.closed) return;
+      const old = room.panel;
+      room.panel = null;
+      if (passed) await this.#showPassed(room, old, passed);
+      else void old?.edit({ components: [] }).catch(() => undefined);
+    } catch (err) {
+      this.#log.warn('PASS 的答案卡貼不出來', { error: String(err) });
+    } finally {
+      room.moving = false;
+    }
+  }
+
+  /** 答案卡要緊接在新題目上面:原本的訊息被聊天蓋過就重貼。 */
+  async #showPassed(room: Room, old: Message | null, { outcome, art }: Reveal): Promise<void> {
+    const body = {
+      content: `<@${outcome.playerId}> 用了 PASS，答案是 **${personLabel(outcome.person)}**`,
+      components: [],
+      files: [
+        new AttachmentBuilder(await revealCard(room.game, outcome, art), { name: CARD_NAME }),
+      ],
+      allowedMentions: { parse: [] },
+    };
+    if (old && room.buried === 0) {
+      await old.edit({ ...body, attachments: [] });
+      return;
+    }
+    await room.channel.send(body);
+    await old?.delete().catch(() => undefined);
   }
 
   #find(channelId: string, parsed: ParsedId): Room | null {

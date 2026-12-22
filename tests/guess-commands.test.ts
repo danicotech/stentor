@@ -318,12 +318,31 @@ describe('猜人名的一場', () => {
     await w.press('甲', 'input');
     const stale = w.modals.at(-1) as string;
     await w.press('甲', 'pass');
-    assert.match(w.panel?.content ?? '', new RegExp(`剛才的答案是 \\*\\*${old}`));
+    const card = w.messages.at(-2);
+    assert.match(card?.body.content ?? '', new RegExp(`用了 PASS，答案是 \\*\\*${old}`));
+    assert.equal(card?.body.files?.length, 1, '答案要帶圖片卡,不能只有文字');
+    assert.deepEqual(card?.body.components, []);
+    assert.match(w.panel?.content ?? '', /<@甲> 輪到你猜/, '新題貼在答案卡下面');
     assert.notEqual(w.secretOf('乙'), old);
     await w.submit('甲', stale, old);
     assert.match(w.lastWhisper('甲') ?? '', /已經結束/);
     await w.press('甲', 'pass');
     assert.match(w.lastWhisper('甲') ?? '', /不能再 PASS/);
+    w.commands.destroyAll();
+  });
+
+  test('PASS 前畫面被聊天蓋過:答案卡重貼在最下面,接著才是新題', async () => {
+    const w = await playing('乙');
+    const old = w.secretOf('乙') as string;
+    const before = w.messages.length;
+    await w.say('乙', '這題好難');
+    await w.press('甲', 'pass');
+    assert.equal(w.messages[before - 1]?.deleted, true, '舊畫面收掉');
+    const [card, turn, ...rest] = w.messages.slice(before);
+    assert.match(card?.body.content ?? '', new RegExp(`答案是 \\*\\*${old}`));
+    assert.equal(card?.body.files?.length, 1);
+    assert.match(turn?.body.content ?? '', /<@甲> 輪到你猜/);
+    assert.equal(rest.length, 0);
     w.commands.destroyAll();
   });
 
