@@ -1,0 +1,348 @@
+// 猜人名的規則:題庫、比對答案、輪替、計分、PASS、棄權、退出。
+
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import { isCorrect } from '../src/guess/answer.ts';
+import {
+  applySetting,
+  customId,
+  parseId,
+  settingsRows,
+  turnRows,
+  type Row,
+} from '../src/guess/components.ts';
+import { voteFromText } from '../src/guess/commands.ts';
+import {
+  DEFAULT_SETTINGS,
+  groupsOf,
+  GuessGame,
+  IDLE_SKIP_MS,
+  MAX_PLAYERS,
+  pointsFor,
+  verdictOf,
+  type Settings,
+  type Turn,
+} from '../src/guess/game.ts';
+import { Deck, GROUP_IDS, parseCsv, toPeople, type Person } from '../src/guess/pool.ts';
+
+const person = (name: string, extra: Partial<Person> = {}): Person => ({
+  name,
+  aliases: [],
+  work: '作品',
+  imageUrl: '',
+  group: 'anime',
+  ...extra,
+});
+const profile = (id: string) => ({ id, name: id, avatarUrl: '' });
+
+function started(settings: Partial<Settings> = {}, ids = ['a', 'b', 'c']): GuessGame {
+  const game = new GuessGame(profile(ids[0] as string), { ...DEFAULT_SETTINGS, ...settings });
+  for (const id of ids.slice(1)) game.join(profile(id));
+  assert.ok(game.start(person('貝吉塔'), 0));
+  return game;
+}
+const turnOf = (game: GuessGame): Turn => {
+  assert.ok(game.turn);
+  return game.turn;
+};
+
+describe('題庫', () => {
+  test('CSV:引號、逗號、換行、BOM', () => {
+    assert.deepEqual(parseCsv('\ufeffa,b\r\n"x,1","他說""好""\n第二行"\r\n'), [
+      ['a', 'b'],
+      ['x,1', '他說"好"\n第二行'],
+    ]);
+  });
+
+  test('VTuber 從網紅明星拆出來,名字後面的括號不顯示', () => {
+    const people = toPeople(
+      '類別,名字,別名,作品或類型,圖片網址\n' +
+        '網紅明星,阿滴,,台灣 YouTuber,u\n' +
+        '網紅明星,兔田佩克拉,Pekora、佩克拉,VTuber／hololive,u\n' +
+        '動漫人物,孫悟空(七龍珠),悟空、孫悟空,七龍珠,u\n' +
+        '不認識的類別,某人,,,u\n',
+    );
+    assert.deepEqual(
+      people.map((p) => [p.name, p.group, p.aliases]),
+      [
+        ['阿滴', 'creator', []],
+        ['兔田佩克拉', 'vtuber', ['Pekora', '佩克拉']],
+        ['孫悟空', 'anime', ['悟空']],
+      ],
+    );
+  });
+
+  test('先抽分類再抽人:人多的分類不會蓋過人少的', () => {
+    const people = [
+      ...Array.from({ length: 2000 }, (_, i) => person(`動漫${i}`)),
+      ...Array.from({ length: 500 }, (_, i) => person(`明星${i}`, { group: 'star' })),
+    ];
+    let seed = 1;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const deck = new Deck(people, ['anime', 'star'], random);
+    const drawn = Array.from({ length: 400 }, () => deck.draw() as Person);
+    const stars = drawn.filter((p) => p.group === 'star').length;
+    assert.ok(stars > 160 && stars < 240, `400 題裡有 ${stars} 題明星`);
+    assert.equal(new Set(drawn).size, 400, '同一場不重複');
+  });
+
+  test('只抽選到的分類;抽完重新洗牌;沒有人回 null', () => {
+    const deck = new Deck([person('甲'), person('乙', { group: 'star' })], ['star']);
+    assert.deepEqual([deck.draw()?.name, deck.draw()?.name], ['乙', '乙']);
+    assert.equal(new Deck([person('甲')], ['star']).draw(), null);
+  });
+
+  test('混合包:真人與非人類合起來剛好是全部,而且不重疊', () => {
+    const real = groupsOf({ ...DEFAULT_SETTINGS, pack: 'real' });
+    const fictional = groupsOf({ ...DEFAULT_SETTINGS, pack: 'fictional' });
+    assert.deepEqual([...real, ...fictional].sort(), [...GROUP_IDS].sort());
+  });
+});
+
+describe('比對答案', () => {
+  const vegeta = person('貝吉塔', { aliases: ['達爾', 'Vegeta'] });
+  const vader = person('達斯·維達', { aliases: ['Darth Vader'] });
+
+  for (const [who, text, expected] of [
+    [vegeta, '貝吉塔', true],
+    [vegeta, ' 達 爾 ', true],
+    [vegeta, 'ＶＥＧＥＴＡ', true],
+    [vegeta, '他是貝吉塔嗎？', true],
+    [vegeta, '貝吉', false],
+    [vegeta, '他是男生嗎？', false],
+    [vegeta, '？！', false],
+    [vegeta, '孫悟空克林特南克斯貝吉塔弗利沙', false],
+    [vader, '維達', true],
+    [vader, '達斯維達', true],
+    [vader, 'vader', true],
+    [person('ルフィ'), 'るふぃ', true],
+    [person('L'), 'L', true],
+    [person('L'), 'Luffy', false],
+    [person('隆'), '他是隆嗎', false],
+  ] as const) {
+    test(`${who.name} ← 「${text}」${expected ? '算對' : '不算'}`, () => {
+      assert.equal(isCorrect(who, text), expected);
+    });
+  }
+});
+
+describe('一場遊戲', () => {
+  test('人數:一個人開不了、不能重複加入、滿了擋下、開始後不能加入', () => {
+    const game = new GuessGame(profile('a'));
+    assert.equal(game.start(person('x'), 0), false);
+    assert.equal(game.join(profile('a')), 'already');
+    for (let i = 1; i < MAX_PLAYERS; i += 1) assert.equal(game.join(profile(`p${i}`)), 'ok');
+    assert.equal(game.join(profile('z')), 'full');
+    assert.ok(game.start(person('x'), 0));
+    assert.equal(game.join(profile('z')), 'started');
+  });
+
+  test('照加入順序輪,輪完設定的回合數就結束', () => {
+    const game = started({ rounds: 2 });
+    const order: string[] = [];
+    while (game.stage !== 'over') {
+      order.push(`${game.round}${turnOf(game).playerId}`);
+      game.forfeit(turnOf(game).playerId, turnOf(game).seq, 0);
+      game.next(person('x'), 0);
+    }
+    assert.deepEqual(order, ['1a', '1b', '1c', '2a', '2b', '2c']);
+  });
+
+  test('計分:倒數與次數都照用掉的比例給 3、2、1', () => {
+    const time = { kind: 'time', seconds: 180 } as const;
+    assert.deepEqual(
+      [60_000, 60_001, 120_000, 179_000].map((ms) => pointsFor(time, 1, ms)),
+      [3, 2, 2, 1],
+    );
+    const points = (count: 5 | 10 | 20) =>
+      Array.from({ length: count }, (_, i) => pointsFor({ kind: 'tries', count }, i + 1, 0));
+    assert.deepEqual(points(5), [3, 2, 2, 1, 1]);
+    assert.deepEqual(points(10), [3, 3, 3, 2, 2, 2, 1, 1, 1, 1]);
+  });
+
+  test('只有輪到的人能輸入;猜中得分並公布', () => {
+    const game = started();
+    const { seq } = turnOf(game);
+    assert.equal(game.submit('b', seq, '貝吉塔', 1000), 'not-you');
+    assert.equal(game.submit('a', seq, '他是男生嗎？', 1000), 'wrong');
+    assert.equal(game.submit('a', seq, '貝吉塔', 2000), 'correct');
+    assert.equal(game.stage, 'reveal');
+    assert.deepEqual(
+      [game.outcome?.reason, game.outcome?.points, game.outcome?.tries, game.outcome?.elapsedMs],
+      ['solved', 3, 2, 2000],
+    );
+    assert.equal(game.player('a')?.score, 3);
+    assert.equal(game.submit('a', seq, '貝吉塔', 3000), 'closed', '不能重複得分');
+  });
+
+  test('倒數到了 0 分;時間過後送出的不算', () => {
+    const game = started({ limit: { kind: 'time', seconds: 60 } });
+    assert.equal(game.expire(59_999), false);
+    assert.equal(game.submit('a', turnOf(game).seq, '貝吉塔', 60_000), 'closed');
+    assert.equal(game.expire(60_000), true);
+    assert.deepEqual([game.outcome?.reason, game.outcome?.points], ['time', 0]);
+  });
+
+  test('次數模式:最後一次猜錯就結束;沒有倒數但閒置會跳過', () => {
+    const game = started({ limit: { kind: 'tries', count: 5 } });
+    const { seq } = turnOf(game);
+    for (let i = 1; i <= 4; i += 1) game.submit('a', seq, `錯${i}`, i * 100_000);
+    assert.equal(game.stage, 'asking', '每次輸入都會重新計算閒置時間');
+    game.submit('a', seq, '錯5', 500_000);
+    assert.equal(game.outcome?.reason, 'tries');
+
+    game.next(person('x'), 600_000);
+    assert.equal(game.expire(600_000 + IDLE_SKIP_MS), true);
+    assert.equal(game.outcome?.reason, 'idle');
+  });
+
+  test('PASS:換題、時間與次數重算、整場額度會用完', () => {
+    const game = started({ passes: 1, limit: { kind: 'time', seconds: 60 } });
+    const first = turnOf(game).seq;
+    game.submit('a', first, '他是男生嗎？', 10_000);
+    assert.equal(game.pass('b', first, person('新題'), 20_000), null, '不是輪到的人');
+    assert.equal(game.pass('a', first, person('新題'), 20_000)?.name, '貝吉塔');
+    const turn = turnOf(game);
+    assert.deepEqual(
+      [turn.playerId, turn.person.name, turn.entries.length, turn.dueAt],
+      ['a', '新題', 0, 80_000],
+    );
+    assert.equal(game.pass('a', turn.seq, person('y'), 21_000), null, '用完了');
+    assert.equal(game.submit('a', first, '貝吉塔', 21_000), 'closed', '舊題的輸入框不能用');
+    assert.equal(game.submit('a', turn.seq, '新題', 22_000), 'correct');
+    assert.equal(game.outcome?.points, 3, 'PASS 不扣分');
+  });
+
+  test('PASS 設 0 就不能用;每個人各自有額度', () => {
+    const none = started({ passes: 0 });
+    assert.equal(none.canPass('a', turnOf(none).seq), false);
+    const game = started({ passes: 5 });
+    assert.deepEqual(
+      game.players.map((p) => p.passesLeft),
+      [5, 5, 5],
+    );
+  });
+
+  test('棄權:只有輪到的人可以,0 分,下次還是輪得到', () => {
+    const game = started({ rounds: 2 }, ['a', 'b']);
+    const { seq } = turnOf(game);
+    assert.equal(game.forfeit('b', seq, 0), false);
+    assert.equal(game.forfeit('a', seq, 0), true);
+    assert.deepEqual([game.outcome?.reason, game.outcome?.points], ['forfeit', 0]);
+    game.next(person('x'), 0);
+    game.forfeit('b', turnOf(game).seq, 0);
+    game.next(person('x'), 0);
+    assert.equal(turnOf(game).playerId, 'a');
+  });
+
+  test('回答:看多數、可以改、猜的人不能回答自己', () => {
+    const game = started({}, ['a', 'b', 'c', 'd']);
+    assert.equal(game.vote('b', true), false, '還沒有提問');
+    game.submit('a', turnOf(game).seq, '他是男生嗎？', 0);
+    const entry = turnOf(game).entries[0];
+    assert.ok(entry);
+    assert.equal(verdictOf(entry), 'pending');
+    assert.equal(game.vote('a', true), false);
+    assert.equal(game.vote('路人', true), false);
+    assert.equal(game.vote('b', true), true);
+    assert.equal(game.vote('b', true), false, '沒有改變就不必重畫');
+    assert.equal(verdictOf(entry), 'yes');
+    game.vote('c', false);
+    assert.equal(verdictOf(entry), 'split');
+    game.vote('b', false);
+    assert.equal(verdictOf(entry), 'no');
+  });
+
+  test('退出:輪到的人退出就公布;之後跳過他;剩一個人就結束', () => {
+    const game = started({ rounds: 2 });
+    game.leave('a', 0);
+    assert.equal(game.outcome?.reason, 'left');
+    assert.equal(game.hostId, 'b', '房主換人');
+    game.next(person('x'), 0);
+    assert.equal(turnOf(game).playerId, 'b');
+    game.leave('c', 0);
+    assert.equal(game.stage, 'reveal');
+    assert.equal(game.upcoming(), null);
+    game.next(null, 0);
+    assert.equal(game.stage, 'over');
+    assert.equal(game.ranking().length, 3, '退出的人還在排名裡');
+  });
+
+  test('等人時全部離開就收掉', () => {
+    const game = new GuessGame(profile('a'));
+    game.leave('a', 0);
+    assert.equal(game.stage, 'over');
+  });
+
+  test('大家都不見了:連續一整圈沒有人輸入就結束', () => {
+    const game = started({ rounds: 5, limit: { kind: 'time', seconds: 60 } });
+    let now = 0;
+    let turns = 0;
+    while (game.stage !== 'over') {
+      now += 60_000;
+      game.expire(now);
+      game.next(person('x'), now);
+      turns += 1;
+    }
+    assert.equal(turns, 3);
+  });
+});
+
+describe('按鈕與選單', () => {
+  test('custom_id 來回一致,別人的不認', () => {
+    assert.deepEqual(parseId(customId('forfeit-yes', 'abc', 12)), {
+      action: 'forfeit-yes',
+      game: 'abc',
+      seq: 12,
+    });
+    for (const id of ['music:join:a:0', 'guess:什麼:a:0', 'guess:join']) {
+      assert.equal(parseId(id), null);
+    }
+  });
+
+  test('設定選單每次選一項,其他不動;不認得的值不生效', () => {
+    let s = DEFAULT_SETTINGS;
+    s = applySetting(s, 'passes', ['5']);
+    s = applySetting(s, 'limit', ['tries-10']);
+    s = applySetting(s, 'pack', ['custom']);
+    s = applySetting(s, 'groups', ['star', 'anime', '亂寫']);
+    s = applySetting(s, 'rounds', ['3']);
+    const expected: Settings = {
+      pack: 'custom',
+      groups: ['star', 'anime'],
+      limit: { kind: 'tries', count: 10 },
+      passes: 5,
+      rounds: 3,
+    };
+    assert.deepEqual(s, expected);
+    for (const [action, value] of [
+      ['passes', '6'],
+      ['limit', 'time-1'],
+      ['pack', 'x'],
+      ['groups', 'x'],
+      ['rounds', '0'],
+    ] as const) {
+      assert.deepEqual(applySetting(s, action, [value]), expected);
+    }
+  });
+
+  test('合乎 Discord 的上限:最多 5 列、每列最多 5 個、custom_id 100 字內', () => {
+    const game = started();
+    const check = (rows: Row[]): void => {
+      assert.ok(rows.length <= 5);
+      for (const row of rows) {
+        assert.ok(row.components.length <= 5);
+        for (const c of row.components) if ('custom_id' in c) assert.ok(c.custom_id.length <= 100);
+      }
+    };
+    check(settingsRows('m5abcdef99', { ...DEFAULT_SETTINGS, pack: 'custom' }));
+    check(turnRows('m5abcdef99', game, turnOf(game)));
+  });
+
+  test('聊天裡的「是 / 不是」算回答,其他聊天不算', () => {
+    for (const t of ['是', '對！', 'YES', ' 沒錯 ']) assert.equal(voteFromText(t), true);
+    for (const t of ['不是', '不對。', 'no']) assert.equal(voteFromText(t), false);
+    for (const t of ['是不是', '不知道', '是誰啊', '']) assert.equal(voteFromText(t), null);
+  });
+});

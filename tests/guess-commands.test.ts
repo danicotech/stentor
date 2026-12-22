@@ -1,0 +1,345 @@
+// 猜人名在 Discord 那一側:用假的互動與頻道,跑完整的一場。
+
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+
+import { createCanvas } from '@napi-rs/canvas';
+import type {
+  ChatInputCommandInteraction,
+  Message,
+  MessageComponentInteraction,
+  ModalSubmitInteraction,
+} from 'discord.js';
+
+import { GuessCommands } from '../src/guess/commands.ts';
+import { PoolFile } from '../src/guess/pool.ts';
+import { silentLogger } from '../src/shared/log.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'guess-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+const picture = createCanvas(80, 80).toDataURL('image/png');
+const poolPath = join(dir, 'pool.csv');
+writeFileSync(
+  poolPath,
+  '類別,名字,別名,作品或類型,圖片網址\n' +
+    Array.from({ length: 9 }, (_, i) => `動漫人物,人物${i}號,,作品${i},"${picture}"`).join('\n'),
+);
+
+interface Body {
+  content?: string;
+  components?: { components: { custom_id: string; disabled?: boolean }[] }[];
+  files?: unknown[];
+  allowedMentions?: { users?: string[] };
+  flags?: number;
+}
+
+/** 一個頻道:記得貼過哪些訊息,以及每個人看得到的私密訊息。 */
+class World {
+  now = 1_000_000;
+  readonly messages: { body: Body; deleted: boolean }[] = [];
+  readonly private: { user: string; id: string; body: Body; deleted: boolean }[] = [];
+  readonly modals: string[] = [];
+  readonly commands = new GuessCommands({
+    log: silentLogger,
+    pool: new PoolFile(poolPath),
+    now: () => this.now,
+  });
+  /** 模擬互動過期。 */
+  expired = false;
+
+  readonly channel = {
+    id: 'ch',
+    isThread: () => false,
+    permissionsFor: () => ({ has: () => true }),
+    guild: { members: { me: {} } },
+    send: (body: Body) => Promise.resolve(this.#post(body)),
+  };
+
+  #post(body: Body) {
+    const record = { body, deleted: false };
+    this.messages.push(record);
+    return {
+      edit: (next: Body) => {
+        record.body = { ...record.body, ...next };
+        return Promise.resolve();
+      },
+      delete: () => {
+        record.deleted = true;
+        return Promise.resolve();
+      },
+    };
+  }
+
+  #base(user: string) {
+    const whisper = (body: Body | string) => {
+      const id = `s${this.private.length}`;
+      this.private.push({
+        user,
+        id,
+        body: typeof body === 'string' ? { content: body } : body,
+        deleted: false,
+      });
+      return Promise.resolve({ id });
+    };
+    return {
+      user: { id: user },
+      channelId: 'ch',
+      channel: this.channel,
+      member: { id: user, displayName: user, displayAvatarURL: () => '' },
+      memberPermissions: { has: () => false },
+      inCachedGuild: () => true,
+      isStringSelectMenu: () => false,
+      isButton: () => true,
+      reply: whisper,
+      followUp: (body: Body) =>
+        this.expired ? Promise.reject(new Error('expired')) : whisper(body),
+      editReply: whisper,
+      deferUpdate: () => Promise.resolve(),
+      deferReply: () => Promise.resolve(),
+      update: () => Promise.resolve(),
+      deleteReply: (id: string) => {
+        const found = this.private.find((p) => p.id === id);
+        if (found) found.deleted = true;
+        return Promise.resolve();
+      },
+      showModal: (modal: { custom_id: string }) => {
+        this.modals.push(modal.custom_id);
+        return Promise.resolve();
+      },
+    };
+  }
+
+  async slash(user: string): Promise<void> {
+    await this.commands.handleSlash({
+      ...this.#base(user),
+      isButton: () => false,
+      fetchReply: () => Promise.resolve(this.#post({})),
+    } as unknown as ChatInputCommandInteraction);
+    await this.settle();
+  }
+
+  /** 按目前畫面上的按鈕;按鈕不存在就是測試失敗。 */
+  async press(user: string, action: string): Promise<void> {
+    await this.pressId(user, this.idOf(action));
+  }
+
+  async pressId(user: string, customId: string): Promise<void> {
+    await this.commands.handleComponent({
+      ...this.#base(user),
+      customId,
+    } as unknown as MessageComponentInteraction);
+    await this.settle();
+  }
+
+  async type(user: string, text: string): Promise<void> {
+    await this.press(user, 'input');
+    const customId = this.modals.at(-1);
+    assert.ok(customId);
+    await this.submit(user, customId, text);
+  }
+
+  async submit(user: string, customId: string, text: string): Promise<void> {
+    await this.commands.handleModal({
+      ...this.#base(user),
+      customId,
+      fields: { getTextInputValue: () => text },
+    } as unknown as ModalSubmitInteraction);
+    await this.settle();
+  }
+
+  async say(user: string, content: string): Promise<void> {
+    this.commands.onMessage({
+      channelId: 'ch',
+      content,
+      author: { id: user },
+    } as unknown as Message);
+    await this.settle();
+  }
+
+  /** 等畫面畫完:連續一小段時間沒有新動作。 */
+  async settle(): Promise<void> {
+    let last = '';
+    for (let quiet = 0; quiet < 6;) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const state =
+        JSON.stringify([this.panel?.content, this.panel?.components]) +
+        this.messages.length +
+        this.private.length;
+      quiet = state === last ? quiet + 1 : 0;
+      last = state;
+    }
+  }
+
+  get panel(): Body | undefined {
+    return this.messages.findLast((m) => !m.deleted)?.body;
+  }
+
+  idOf(action: string): string {
+    const ids = (this.panel?.components ?? []).flatMap((r) => r.components.map((c) => c.custom_id));
+    const id = ids.find((i) => i.startsWith(`guess:${action}:`));
+    assert.ok(id, `畫面上沒有「${action}」,只有 ${ids.join('、')}`);
+    return id;
+  }
+
+  /** 某人現在看得到的秘密答案。 */
+  secretOf(user: string): string | undefined {
+    const seen = this.private.findLast(
+      (p) => p.user === user && !p.deleted && p.body.content?.startsWith('答案是'),
+    );
+    return seen?.body.content?.match(/人物\d號/)?.[0];
+  }
+
+  lastWhisper(user: string): string | undefined {
+    return this.private.findLast((p) => p.user === user)?.body.content;
+  }
+}
+
+async function playing(...others: string[]): Promise<World> {
+  const world = new World();
+  await world.slash('甲');
+  for (const user of others) await world.press(user, 'join');
+  await world.press('甲', 'start');
+  return world;
+}
+
+describe('猜人名的一場', () => {
+  test('答案只推給不用猜的人;公開畫面看不到;輪到的人會被提醒', async () => {
+    const w = await playing('乙', '丙');
+    assert.match(w.panel?.content ?? '', /<@甲> 輪到你猜/);
+    assert.deepEqual(w.panel?.allowedMentions?.users, ['甲']);
+    assert.equal(w.panel?.files?.length, 1);
+    const answer = w.secretOf('乙');
+    assert.ok(answer);
+    assert.equal(w.secretOf('丙'), answer);
+    assert.equal(w.secretOf('甲'), undefined);
+    assert.ok(!JSON.stringify(w.panel).includes(answer));
+
+    await w.press('甲', 'show');
+    assert.match(w.lastWhisper('甲') ?? '', /不能看答案/);
+    await w.press('路人', 'show');
+    assert.match(w.lastWhisper('路人') ?? '', /你不在這一場/);
+    w.commands.destroyAll();
+  });
+
+  test('輸入、回答、猜中、公布、換下一位', async () => {
+    const w = await playing('乙');
+    const answer = w.secretOf('乙') as string;
+    await w.press('乙', 'input');
+    assert.match(w.lastWhisper('乙') ?? '', /還沒輪到你/);
+    assert.equal(w.modals.length, 0);
+
+    await w.type('甲', '他是男生嗎？');
+    await w.press('乙', 'yes');
+    await w.say('乙', '不是');
+    await w.type('甲', answer);
+    assert.match(w.panel?.content ?? '', new RegExp(`答案是 \\*\\*${answer}`));
+    assert.equal(w.secretOf('乙'), undefined, '公布後收掉秘密訊息');
+
+    await w.press('乙', 'next');
+    assert.match(w.panel?.content ?? '', /<@乙> 輪到你猜/);
+    assert.ok(w.secretOf('甲'));
+    assert.equal(w.secretOf('乙'), undefined);
+    w.commands.destroyAll();
+  });
+
+  test('PASS:公布舊答案、送出新答案,舊的輸入框失效', async () => {
+    const w = await playing('乙');
+    const old = w.secretOf('乙') as string;
+    await w.press('甲', 'input');
+    const stale = w.modals.at(-1) as string;
+    await w.press('甲', 'pass');
+    assert.match(w.panel?.content ?? '', new RegExp(`剛才的答案是 \\*\\*${old}`));
+    assert.notEqual(w.secretOf('乙'), old);
+    await w.submit('甲', stale, old);
+    assert.match(w.lastWhisper('甲') ?? '', /已經結束/);
+    await w.press('甲', 'pass');
+    assert.match(w.lastWhisper('甲') ?? '', /不能再 PASS/);
+    w.commands.destroyAll();
+  });
+
+  test('棄權要再確認一次', async () => {
+    const w = await playing('乙');
+    await w.press('甲', 'forfeit');
+    assert.match(w.panel?.content ?? '', /輪到你猜/, '還沒確認之前不算');
+    const confirm = w.private.at(-1)?.body.components?.[0]?.components[0]?.custom_id;
+    await w.pressId('甲', confirm as string);
+    assert.match(w.panel?.content ?? '', /^答案是/);
+    w.commands.destroyAll();
+  });
+
+  test('互動過期:推不到的人會被請去按「看答案」,按了就拿得到', async () => {
+    const w = await playing('乙');
+    w.expired = true;
+    await w.press('甲', 'pass');
+    assert.match(w.panel?.content ?? '', /<@乙> 請按「看答案」/);
+    await w.press('乙', 'show');
+    assert.ok(w.secretOf('乙'));
+    assert.doesNotMatch(w.panel?.content ?? '', /請按「看答案」/);
+    w.commands.destroyAll();
+  });
+
+  test('連按兩次開始或下一位,只會算一次', async () => {
+    const w = new World();
+    await w.slash('甲');
+    await w.press('乙', 'join');
+    const start = w.idOf('start');
+    await Promise.all([w.pressId('甲', start), w.pressId('甲', start)]);
+    assert.equal(w.private.filter((p) => p.body.content?.startsWith('答案是')).length, 1);
+    await w.press('甲', 'forfeit');
+    await w.pressId(
+      '甲',
+      w.private.at(-1)?.body.components?.[0]?.components[0]?.custom_id as string,
+    );
+    const next = w.idOf('next');
+    await Promise.all([w.pressId('甲', next), w.pressId('乙', next)]);
+    assert.match(w.panel?.content ?? '', /<@乙> 輪到你猜/);
+    w.commands.destroyAll();
+  });
+
+  test('聊天把畫面蓋過時,下一次輸入會重貼到最下面', async () => {
+    const w = await playing('乙');
+    const before = w.messages.length;
+    await w.type('甲', '他是男生嗎？');
+    assert.equal(w.messages.length, before, '沒有人聊天就原地更新');
+    await w.say('乙', '哈哈');
+    await w.type('甲', '他是壞人嗎？');
+    assert.equal(w.messages.length, before + 1);
+    assert.ok(w.messages[before - 1]?.deleted, '舊的刪掉,不會有兩個');
+    w.commands.destroyAll();
+  });
+
+  test('同一個頻道一次一場;結束後舊按鈕失效;玩完看排名可以再來一場', async () => {
+    const w = await playing('乙');
+    await w.slash('乙');
+    assert.match(w.lastWhisper('乙') ?? '', /已經有一場/);
+    const old = w.idOf('input');
+    await w.press('乙', 'leave');
+    await w.pressId(
+      '乙',
+      w.private.at(-1)?.body.components?.[0]?.components[0]?.custom_id as string,
+    );
+    await w.press('甲', 'next');
+    assert.ok(w.idOf('again'));
+    await w.pressId('甲', old);
+    assert.match(w.lastWhisper('甲') ?? '', /已經結束/);
+    await w.press('乙', 'again');
+    assert.ok(w.idOf('join'));
+    w.commands.destroyAll();
+  });
+
+  test('題庫讀不到就說一聲,不會佔住頻道', async () => {
+    const w = new World();
+    const broken = new GuessCommands({
+      log: silentLogger,
+      pool: new PoolFile(join(dir, '沒有這個檔.csv')),
+    });
+    Object.assign(w, { commands: broken });
+    await w.slash('甲');
+    await w.slash('甲');
+    assert.match(w.lastWhisper('甲') ?? '', /題庫讀不到/);
+  });
+});

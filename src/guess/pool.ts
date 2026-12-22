@@ -1,0 +1,203 @@
+// 猜人名的題庫:讀 CSV、分類、抽題。
+//
+// 唯一權威名單是 notes/猜人名題庫/題庫.csv(容器裡唯讀掛進來,位置由 GUESS_POOL_PATH 給)。
+// 這裡不複製一份:增刪人物只改那個檔,下一場遊戲就會讀到新的。
+
+import { readFileSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+export type GroupId = 'creator' | 'vtuber' | 'star' | 'history' | 'fiction' | 'anime' | 'game';
+
+export const GROUP_IDS: readonly GroupId[] = [
+  'creator',
+  'star',
+  'history',
+  'vtuber',
+  'fiction',
+  'anime',
+  'game',
+];
+
+export const GROUP_LABEL: Readonly<Record<GroupId, string>> = {
+  creator: 'YouTuber・實況主',
+  vtuber: 'VTuber',
+  star: '歌手藝人運動員',
+  history: '歷史人物',
+  fiction: '小說神話影視',
+  anime: '動漫人物',
+  game: '遊戲角色',
+};
+
+/** 混合包。custom 的內容由房主勾選,其餘固定。 */
+export type PackId = 'all' | 'real' | 'fictional' | 'custom';
+
+export const PACKS: Readonly<
+  Record<PackId, { readonly label: string; readonly groups: readonly GroupId[] }>
+> = {
+  all: { label: '大混合', groups: GROUP_IDS },
+  real: { label: '真人', groups: ['creator', 'star', 'history'] },
+  fictional: { label: '非人類', groups: ['vtuber', 'fiction', 'anime', 'game'] },
+  custom: { label: '自訂', groups: GROUP_IDS },
+};
+
+export function isPackId(value: string): value is PackId {
+  return Object.hasOwn(PACKS, value);
+}
+
+export function isGroupId(value: string): value is GroupId {
+  return Object.hasOwn(GROUP_LABEL, value);
+}
+
+export interface Person {
+  /** 顯示用的名字:題庫裡用來區分同名者的括號已經拿掉(作品會另外顯示)。 */
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly work: string;
+  readonly imageUrl: string;
+  readonly group: GroupId;
+}
+
+/** 「貝吉塔（七龍珠）」。同名的人很多,公布時一定要帶作品。 */
+export function personLabel(person: Person): string {
+  return `${person.name}（${person.work || GROUP_LABEL[person.group]}）`;
+}
+
+/** 最小的 CSV 解析:雙引號包欄位、內部引號重複一次。題庫只用到這些。 */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i] as string;
+    if (quoted) {
+      if (ch !== '"') field += ch;
+      else if (source[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch !== '\r') field += ch;
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+const CATEGORY_GROUP: Readonly<Record<string, GroupId>> = {
+  網紅明星: 'creator',
+  歌手藝人運動員: 'star',
+  歷史人物: 'history',
+  小說神話影視: 'fiction',
+  動漫人物: 'anime',
+  遊戲角色: 'game',
+};
+
+export function toPeople(text: string): Person[] {
+  const [header, ...rows] = parseCsv(text);
+  if (!header) return [];
+  const column = (name: string): number => {
+    const index = header.indexOf(name);
+    if (index < 0) throw new Error(`題庫缺少欄位「${name}」`);
+    return index;
+  };
+  const category = column('類別');
+  const name = column('名字');
+  const alias = column('別名');
+  const work = column('作品或類型');
+  const image = column('圖片網址');
+
+  const people: Person[] = [];
+  for (const row of rows) {
+    const base = CATEGORY_GROUP[row[category] ?? ''];
+    const display = (row[name] ?? '').replace(/\s*[(（].*[)）]\s*$/, '').trim();
+    if (!base || display === '') continue;
+    const label = row[work] ?? '';
+    people.push({
+      name: display,
+      aliases: (row[alias] ?? '')
+        .split('、')
+        .map((a) => a.trim())
+        .filter((a) => a !== '' && a !== display),
+      work: label,
+      imageUrl: row[image] ?? '',
+      // 題庫把 VTuber 收在「網紅明星」;遊戲要分得開真人與虛擬角色。
+      group: base === 'creator' && label.includes('VTuber') ? 'vtuber' : base,
+    });
+  }
+  return people;
+}
+
+export function defaultPoolPath(): string {
+  return (
+    process.env['GUESS_POOL_PATH'] ||
+    fileURLToPath(new URL('../../../notes/猜人名題庫/題庫.csv', import.meta.url))
+  );
+}
+
+/** 檔案沒變就用上次讀的;改了題庫不必重啟。 */
+export class PoolFile {
+  readonly #path: string;
+  #stamp = -1;
+  #people: readonly Person[] = [];
+
+  constructor(path = defaultPoolPath()) {
+    this.#path = path;
+  }
+
+  load(): readonly Person[] {
+    const stamp = statSync(this.#path).mtimeMs;
+    if (stamp !== this.#stamp) {
+      this.#people = toPeople(readFileSync(this.#path, 'utf8'));
+      this.#stamp = stamp;
+    }
+    return this.#people;
+  }
+}
+
+export type Random = () => number;
+
+/**
+ * 一場遊戲的牌堆。
+ *
+ * 先抽分類、再抽人:動漫與遊戲佔了題庫七成,直接對全部人物隨機的話,
+ * 大混合幾乎抽不到其他類。同一場不重複,全部抽完才重新洗。
+ */
+export class Deck {
+  readonly #groups: ReadonlyMap<GroupId, readonly Person[]>;
+  readonly #random: Random;
+  #left = new Map<GroupId, Person[]>();
+
+  constructor(people: readonly Person[], groups: readonly GroupId[], random: Random = Math.random) {
+    this.#groups = new Map(
+      [...new Set(groups)]
+        .map((g) => [g, people.filter((p) => p.group === g)] as const)
+        .filter(([, list]) => list.length > 0),
+    );
+    this.#random = random;
+  }
+
+  draw(): Person | null {
+    if (this.#groups.size === 0) return null;
+    if (this.#left.size === 0) {
+      this.#left = new Map([...this.#groups].map(([g, list]) => [g, [...list]]));
+    }
+    const groups = [...this.#left.keys()];
+    const group = groups[Math.floor(this.#random() * groups.length)] as GroupId;
+    const list = this.#left.get(group) as Person[];
+    const [person] = list.splice(Math.floor(this.#random() * list.length), 1);
+    if (list.length === 0) this.#left.delete(group);
+    return person ?? null;
+  }
+}

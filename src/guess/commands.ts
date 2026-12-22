@@ -1,0 +1,851 @@
+// 猜人名:`/guess` 與它的按鈕、輸入框,以及一場遊戲在頻道裡的樣子。
+//
+// 規則在 game.ts,畫面在 cards.ts,這支只負責 Discord 那一側:誰按了什麼、
+// 訊息貼在哪、什麼時候重畫、秘密答案怎麼送到每個人手上。
+//
+// 和音樂一樣在 gateway 就被攔下來,不走路由表(理由見 music/commands.ts 開頭):
+// 遊戲狀態就在這個 process 裡,Bot 重啟進行中的那場就沒了。分數只在這場有效,
+// 不碰點數,所以也不需要 hestia。
+//
+// 秘密答案只能靠「只有你看得到」的訊息,而 Discord 規定那種訊息必須掛在
+// 使用者自己的互動底下,且互動 15 分鐘就過期。所以每個玩家最近一次按的按鈕
+// 都會留著,換題時用它把答案推過去;過期的人改成自己按「看答案」。
+
+import {
+  AttachmentBuilder,
+  DiscordAPIError,
+  MessageFlags,
+  PermissionFlagsBits,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type GuildMember,
+  type GuildTextBasedChannel,
+  type Message,
+  type MessageComponentInteraction,
+  type ModalSubmitInteraction,
+  type RESTPostAPIApplicationCommandsJSONBody,
+} from 'discord.js';
+
+import type { Logger } from '../shared/log.ts';
+import { loadArt, lobbyCard, resultCard, revealCard, secretCard, turnCard } from './cards.ts';
+import {
+  ANSWER_FIELD,
+  answerModal,
+  applySetting,
+  confirmRow,
+  GUESS_PREFIX,
+  lobbyRows,
+  overRows,
+  parseId,
+  revealRows,
+  settingsRows,
+  turnRows,
+  type ParsedId,
+  type Row,
+} from './components.ts';
+import {
+  DEFAULT_SETTINGS,
+  groupsOf,
+  GuessGame,
+  MAX_PLAYERS,
+  REVEAL_MS,
+  type Profile,
+  type Settings,
+} from './game.ts';
+import { Deck, personLabel, PoolFile, type Person } from './pool.ts';
+
+export const GUESS_COMMAND: RESTPostAPIApplicationCommandsJSONBody = {
+  name: 'guess',
+  description: '猜人名：輪流猜，其他人看得到答案、只回答是或不是',
+};
+
+const CARD_NAME = 'guess.webp';
+/** 互動 token 15 分鐘過期,留一點餘裕。 */
+const TOKEN_MS = 14 * 60 * 1000;
+const LOBBY_MS = 15 * 60 * 1000;
+/** 倒數模式多久重畫一次進度條;秒數本身由 Discord 的時間戳自己跳。 */
+const TICK_MS = 10_000;
+/** 畫面上面被多少則聊天蓋過就重貼到最下面。 */
+const BURIED = 6;
+const IMAGE_TRIES = 4;
+
+type Tokened = ButtonInteraction | ModalSubmitInteraction | ChatInputCommandInteraction;
+
+interface Seat {
+  via: Tokened;
+  at: number;
+  /** 目前掛在這個人畫面上的秘密答案,換題時收掉。 */
+  secret: { readonly via: Tokened; readonly messageId: string } | null;
+}
+
+interface Question {
+  readonly person: Person;
+  readonly art: Awaited<ReturnType<typeof loadArt>>;
+}
+
+interface Room {
+  readonly id: string;
+  readonly channel: GuildTextBasedChannel;
+  readonly game: GuessGame;
+  readonly seats: Map<string, Seat>;
+  deck: Deck | null;
+  question: Question | null;
+  /** 下一題先抓好圖,換題才不用等。 */
+  upcoming: Promise<Question | null> | null;
+  secret: Promise<Buffer> | null;
+  /** 換題的過程要等圖,這段時間不接受第二次換題。 */
+  switching: boolean;
+  panel: Message | null;
+  /** 畫面貼出後又來了幾則聊天。 */
+  buried: number;
+  notice: string;
+  missing: Set<string>;
+  timer: NodeJS.Timeout | null;
+  ticker: NodeJS.Timeout | null;
+  drawing: Promise<void> | null;
+  again: boolean;
+  /** 收場了:之後任何重畫都不算。 */
+  closed: boolean;
+  bottom: boolean;
+  ping: boolean;
+}
+
+export interface GuessDeps {
+  readonly log: Logger;
+  readonly pool?: PoolFile;
+  readonly now?: () => number;
+}
+
+const YES = /^(是|是的|對|對啊|沒錯|yes|y)[\s!！。.~～]*$/i;
+const NO = /^(不是|不對|否|沒有|no|n)[\s!！。.~～]*$/i;
+
+/** 頻道裡打「是 / 不是」也算回答。其他聊天回 null。 */
+export function voteFromText(text: string): boolean | null {
+  const trimmed = text.trim();
+  if (YES.test(trimmed)) return true;
+  return NO.test(trimmed) ? false : null;
+}
+
+export class GuessCommands {
+  readonly #log: Logger;
+  readonly #pool: PoolFile;
+  readonly #now: () => number;
+  readonly #rooms = new Map<string, Room>();
+  /** 頻道上次用的設定,下一場直接沿用。 */
+  readonly #remembered = new Map<string, Settings>();
+  #count = 0;
+
+  constructor(deps: GuessDeps) {
+    this.#log = deps.log.child({ component: 'guess' });
+    this.#pool = deps.pool ?? new PoolFile();
+    this.#now = deps.now ?? Date.now;
+  }
+
+  handles(commandName: string): boolean {
+    return commandName === GUESS_COMMAND.name;
+  }
+
+  handlesComponent(id: string): boolean {
+    return id.startsWith(GUESS_PREFIX);
+  }
+
+  destroyAll(): void {
+    for (const room of this.#rooms.values()) this.#stopTimers(room);
+    this.#rooms.clear();
+  }
+
+  // ── 三個入口 ──────────────────────────────────────────────────────────
+
+  async handleSlash(interaction: ChatInputCommandInteraction): Promise<void> {
+    if (!interaction.inCachedGuild() || !interaction.channel) {
+      await whisper(interaction, '猜人名只能在伺服器的頻道裡玩。');
+      return;
+    }
+    const running = this.#rooms.get(interaction.channelId);
+    if (running) {
+      const mayEnd =
+        running.game.hostId === interaction.user.id ||
+        interaction.memberPermissions.has(PermissionFlagsBits.ManageMessages);
+      await whisper(
+        interaction,
+        '這個頻道已經有一場猜人名了。',
+        mayEnd ? [confirmRow('end', running.id)] : [],
+      );
+      return;
+    }
+    await this.#open(interaction, interaction.member, interaction.channel);
+  }
+
+  async handleComponent(interaction: MessageComponentInteraction): Promise<void> {
+    if (!interaction.inCachedGuild()) return;
+    const parsed = parseId(interaction.customId);
+    if (!parsed) return;
+    if (parsed.action === 'again' && interaction.isButton() && interaction.channel) {
+      if (this.#rooms.has(interaction.channelId)) {
+        await whisper(interaction, '這個頻道已經開了新的一場。');
+        return;
+      }
+      await this.#open(interaction, interaction.member, interaction.channel);
+      return;
+    }
+    const room = this.#find(interaction.channelId, parsed);
+    if (!room) {
+      await whisper(interaction, '這場已經結束了，用 /guess 可以再開一場。');
+      return;
+    }
+    if (interaction.isStringSelectMenu()) {
+      if (room.game.hostId !== interaction.user.id || room.game.stage !== 'lobby') {
+        await whisper(interaction, '現在不能改設定。');
+        return;
+      }
+      room.game.settings = applySetting(room.game.settings, parsed.action, interaction.values);
+      await interaction.update({ components: settingsRows(room.id, room.game.settings) });
+      this.#refresh(room);
+      return;
+    }
+    if (interaction.isButton()) await this.#press(room, parsed, interaction, interaction.member);
+  }
+
+  async handleModal(interaction: ModalSubmitInteraction): Promise<void> {
+    const parsed = parseId(interaction.customId);
+    const room = parsed ? this.#find(interaction.channelId ?? '', parsed) : null;
+    if (!parsed || !room) {
+      await whisper(interaction, '這場已經結束了。');
+      return;
+    }
+    const text = interaction.fields.getTextInputValue(ANSWER_FIELD).replace(/\s+/g, ' ').trim();
+    if (text === '') {
+      await whisper(interaction, '沒有輸入內容，再按一次「輸入」。');
+      return;
+    }
+    const result = room.game.submit(interaction.user.id, parsed.seq, text, this.#now());
+    if (result === 'closed' || result === 'not-you') {
+      await whisper(interaction, '這一題已經結束了，這次輸入不算。');
+      return;
+    }
+    await interaction.deferUpdate();
+    this.#touch(room, interaction);
+    room.notice = '';
+    if (room.game.stage === 'reveal') this.#revealed(room);
+    else {
+      this.#arm(room);
+      // 有新的提問,畫面要在最下面,其他人才看得到要回答什麼。
+      this.#refresh(room, { bottom: true });
+    }
+  }
+
+  /** gateway 對每則聊天訊息都會叫;只關心正在玩的頻道。 */
+  onMessage(message: Message): void {
+    const room = this.#rooms.get(message.channelId);
+    if (!room) return;
+    room.buried += 1;
+    const yes = voteFromText(message.content);
+    if (yes !== null && room.game.vote(message.author.id, yes)) this.#refresh(room);
+  }
+
+  // ── 按鈕 ─────────────────────────────────────────────────────────────
+
+  async #press(
+    room: Room,
+    { action, seq }: ParsedId,
+    interaction: ButtonInteraction<'cached'>,
+    member: GuildMember,
+  ): Promise<void> {
+    const { game } = room;
+    const id = interaction.user.id;
+
+    if (action === 'join') {
+      const result = game.join(profileOf(member));
+      if (result === 'ok') {
+        await interaction.deferUpdate();
+        this.#touch(room, interaction);
+        this.#refresh(room);
+        return;
+      }
+      await whisper(
+        interaction,
+        {
+          already: '你已經在裡面了。',
+          full: `最多 ${MAX_PLAYERS} 個人，已經滿了。`,
+          started: '已經開始了，等下一場。',
+        }[result],
+      );
+      return;
+    }
+
+    if (action === 'end') {
+      if (
+        game.hostId !== id &&
+        !interaction.memberPermissions.has(PermissionFlagsBits.ManageMessages)
+      ) {
+        await whisper(interaction, '只有房主或管理員可以結束這場。');
+        return;
+      }
+      await interaction.update({ content: '已結束這場。', components: [] });
+      await this.#abandon(room, '這場猜人名被提前結束了。');
+      return;
+    }
+
+    if (!game.player(id)) {
+      await whisper(interaction, '你不在這一場，等下一場再加入。');
+      return;
+    }
+
+    switch (action) {
+      case 'settings':
+        if (game.hostId !== id) {
+          await whisper(interaction, '只有房主可以改設定。');
+          return;
+        }
+        await whisper(interaction, '改了就會生效。', settingsRows(room.id, game.settings));
+        return;
+
+      case 'start':
+        if (game.hostId !== id) {
+          await whisper(interaction, '等房主按開始。');
+          return;
+        }
+        await interaction.deferUpdate();
+        this.#touch(room, interaction);
+        await this.#start(room);
+        return;
+
+      case 'input':
+        if (game.turn?.seq !== seq || game.stage !== 'asking') {
+          await whisper(interaction, '這一題已經結束了。');
+        } else if (game.turn.playerId !== id) {
+          await whisper(interaction, '還沒輪到你。被問到時按「是」或「不是」。');
+        } else {
+          // 開輸入框必須是第一個回應,這裡之前不能有任何 await。
+          await interaction.showModal(answerModal(room.id, seq));
+        }
+        return;
+
+      case 'yes':
+      case 'no': {
+        if (game.turn?.playerId === id) {
+          await whisper(interaction, '這題是你要猜，等其他人回答。');
+          return;
+        }
+        await interaction.deferUpdate();
+        this.#touch(room, interaction);
+        if (game.turn?.seq === seq && game.vote(id, action === 'yes')) this.#refresh(room);
+        return;
+      }
+
+      case 'show':
+        await this.#show(room, interaction);
+        return;
+
+      case 'pass':
+        if (!game.canPass(id, seq)) {
+          await whisper(
+            interaction,
+            game.turn?.playerId === id ? '不能再 PASS 了。' : '還沒輪到你。',
+          );
+          return;
+        }
+        await interaction.deferUpdate();
+        this.#touch(room, interaction);
+        await this.#pass(room, id, seq);
+        return;
+
+      case 'forfeit':
+        if (game.turn?.playerId !== id || game.turn.seq !== seq) {
+          await whisper(interaction, '還沒輪到你。');
+          return;
+        }
+        await whisper(interaction, '確定要棄權嗎？這一題 0 分，換下一位。', [
+          confirmRow('forfeit-yes', room.id, seq),
+        ]);
+        return;
+
+      case 'forfeit-yes': {
+        const done = game.forfeit(id, seq, this.#now());
+        await interaction.update({
+          content: done ? '已棄權。' : '這一題已經結束了。',
+          components: [],
+        });
+        if (done) this.#revealed(room);
+        return;
+      }
+
+      case 'leave':
+        if (game.stage === 'lobby') {
+          await interaction.deferUpdate();
+          await this.#leave(room, id);
+          return;
+        }
+        await whisper(interaction, '確定要退出這場嗎？退出後不能再加入，分數會保留在排名裡。', [
+          confirmRow('leave-yes', room.id),
+        ]);
+        return;
+
+      case 'leave-yes':
+        await interaction.update({ content: '你已退出這場。', components: [] });
+        await this.#leave(room, id);
+        return;
+
+      case 'next':
+        await interaction.deferUpdate();
+        this.#touch(room, interaction);
+        await this.#next(room);
+        return;
+
+      default:
+        await whisper(interaction, '這個按鈕現在不能用。');
+    }
+  }
+
+  // ── 流程 ─────────────────────────────────────────────────────────────
+
+  async #open(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    member: GuildMember,
+    channel: GuildTextBasedChannel,
+  ): Promise<void> {
+    const me = channel.guild.members.me;
+    const needed = [
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.AttachFiles,
+      channel.isThread()
+        ? PermissionFlagsBits.SendMessagesInThreads
+        : PermissionFlagsBits.SendMessages,
+    ];
+    if (!me || !channel.permissionsFor(me).has(needed)) {
+      await whisper(interaction, '我在這個頻道沒有「傳送訊息」和「附加檔案」的權限，請換個頻道。');
+      return;
+    }
+    try {
+      if (this.#pool.load().length === 0) throw new Error('題庫是空的');
+    } catch (err) {
+      this.#log.error('題庫讀不到', { error: String(err) });
+      await whisper(interaction, '題庫讀不到，現在不能玩。');
+      return;
+    }
+
+    this.#count += 1;
+    const room: Room = {
+      id: `${this.#now().toString(36)}${this.#count}`,
+      channel,
+      game: new GuessGame(profileOf(member), this.#remembered.get(channel.id) ?? DEFAULT_SETTINGS),
+      seats: new Map(),
+      deck: null,
+      question: null,
+      upcoming: null,
+      secret: null,
+      switching: false,
+      panel: null,
+      buried: 0,
+      notice: '',
+      missing: new Set(),
+      timer: null,
+      ticker: null,
+      drawing: null,
+      again: false,
+      closed: false,
+      bottom: false,
+      ping: false,
+    };
+    // 先佔住頻道再等任何東西,兩個人同時開才不會變成兩場。
+    this.#rooms.set(channel.id, room);
+    room.timer = this.#later(LOBBY_MS, () => this.#abandon(room, '太久沒有開始，這場先收掉了。'));
+    this.#touch(room, interaction);
+    if (interaction.isButton()) {
+      await interaction.update({ components: [] });
+      this.#refresh(room);
+      return;
+    }
+    try {
+      await interaction.deferReply();
+      room.panel = await interaction.fetchReply();
+    } catch (err) {
+      this.#stopTimers(room);
+      this.#rooms.delete(channel.id);
+      throw err;
+    }
+    this.#refresh(room);
+  }
+
+  async #start(room: Room): Promise<void> {
+    if (room.game.stage !== 'lobby' || room.switching) return;
+    room.switching = true;
+    try {
+      const { settings } = room.game;
+      this.#remembered.set(room.channel.id, settings);
+      room.deck = new Deck(this.#pool.load(), groupsOf(settings));
+      const question = await this.#take(room);
+      if (!question || !room.game.start(question.person, this.#now())) {
+        this.#log.warn('猜人名開不起來', { players: room.game.players.length });
+        return;
+      }
+      this.#log.info('猜人名開始', {
+        channel_id: room.channel.id,
+        players: room.game.players.length,
+        pack: settings.pack,
+      });
+      await this.#turnStarted(room, question);
+    } finally {
+      room.switching = false;
+    }
+  }
+
+  async #pass(room: Room, id: string, seq: number): Promise<void> {
+    if (room.switching) return;
+    room.switching = true;
+    try {
+      const question = await this.#take(room);
+      if (!question) return;
+      const skipped = room.game.pass(id, seq, question.person, this.#now());
+      if (!skipped) {
+        // 等圖的時候這題剛好結束了,把題目還回去給下一位。
+        room.upcoming = Promise.resolve(question);
+        return;
+      }
+      await this.#turnStarted(room, question, skipped);
+    } finally {
+      room.switching = false;
+    }
+  }
+
+  async #next(room: Room): Promise<void> {
+    const { game } = room;
+    if (game.stage !== 'reveal' || room.switching) return;
+    room.switching = true;
+    try {
+      const question = game.upcoming() ? await this.#take(room) : null;
+      // 等圖的時候可能有人退出,輪到誰以現在為準。
+      game.next(question?.person ?? null, this.#now());
+      if (question && game.turn) {
+        await this.#turnStarted(room, question);
+        return;
+      }
+      await this.#finish(room);
+    } finally {
+      room.switching = false;
+    }
+  }
+
+  async #turnStarted(room: Room, question: Question, skipped?: Person): Promise<void> {
+    this.#clearSecrets(room);
+    await this.#retirePanel(room, skipped ? '這題已經 PASS，換題了。' : undefined);
+    const turn = room.game.turn;
+    if (!turn) return;
+    room.question = question;
+    room.secret = secretCard(room.game, turn, question.art);
+    // 先掛一個處理器:沒有人按「看答案」之前畫圖就失敗的話,不該變成 unhandled rejection。
+    room.secret.catch((err: unknown) => this.#log.warn('答案卡畫不出來', { error: String(err) }));
+    room.upcoming = this.#prepare(room);
+    room.notice = skipped ? `已 PASS，剛才的答案是 **${personLabel(skipped)}**` : '';
+    room.missing.clear();
+    room.ping = true;
+    this.#arm(room);
+    this.#refresh(room);
+    await this.#deliver(room);
+  }
+
+  #revealed(room: Room): void {
+    this.#stopTimers(room);
+    this.#clearSecrets(room);
+    room.notice = '';
+    room.missing.clear();
+    room.timer = this.#later(REVEAL_MS, () => this.#next(room));
+    this.#refresh(room, { bottom: true });
+  }
+
+  async #finish(room: Room): Promise<void> {
+    this.#stopTimers(room);
+    await this.#retirePanel(room);
+    this.#rooms.delete(room.channel.id);
+    this.#refresh(room);
+    this.#log.info('猜人名結束', { channel_id: room.channel.id });
+  }
+
+  async #leave(room: Room, id: string): Promise<void> {
+    const { game } = room;
+    const wasAsking = game.stage === 'asking';
+    if (!game.leave(id, this.#now())) return;
+    room.seats.delete(id);
+    room.missing.delete(id);
+    if (game.stage === 'over') {
+      await this.#abandon(room, '大家都離開了，這場先收掉了。');
+      return;
+    }
+    if (wasAsking && game.stage === 'reveal') this.#revealed(room);
+    else this.#refresh(room);
+  }
+
+  /** 不經過排名直接收場。 */
+  async #abandon(room: Room, reason: string): Promise<void> {
+    this.#stopTimers(room);
+    this.#rooms.delete(room.channel.id);
+    room.game.stage = 'over';
+    room.closed = true;
+    this.#clearSecrets(room);
+    await this.#settled(room);
+    await room.panel
+      ?.edit({ content: reason, components: [], attachments: [] })
+      .catch(() => undefined);
+  }
+
+  // ── 計時 ─────────────────────────────────────────────────────────────
+
+  #later(ms: number, run: () => Promise<void> | void): NodeJS.Timeout {
+    const timer = setTimeout(() => {
+      Promise.resolve(run()).catch((err: unknown) =>
+        this.#log.error('猜人名計時器出錯', { error: String(err) }),
+      );
+    }, ms);
+    timer.unref();
+    return timer;
+  }
+
+  #stopTimers(room: Room): void {
+    if (room.timer) clearTimeout(room.timer);
+    if (room.ticker) clearInterval(room.ticker);
+    room.timer = null;
+    room.ticker = null;
+  }
+
+  #arm(room: Room): void {
+    this.#stopTimers(room);
+    const { turn, settings } = room.game;
+    if (!turn) return;
+    room.timer = this.#later(Math.max(0, turn.dueAt - this.#now()) + 50, () => {
+      if (room.game.expire(this.#now())) this.#revealed(room);
+      else if (room.game.stage === 'asking') this.#arm(room);
+    });
+    if (settings.limit.kind === 'time') {
+      room.ticker = setInterval(() => this.#refresh(room), TICK_MS);
+      room.ticker.unref();
+    }
+  }
+
+  // ── 題目 ─────────────────────────────────────────────────────────────
+
+  /** 抽一題並抓圖;圖抓不到就換一個人,連續失敗才用沒有圖的。 */
+  async #prepare(room: Room): Promise<Question | null> {
+    let last: Person | null = null;
+    for (let i = 0; i < IMAGE_TRIES; i += 1) {
+      last = room.deck?.draw() ?? null;
+      if (!last) return null;
+      const art = await loadArt(last.imageUrl);
+      if (art) return { person: last, art };
+      this.#log.warn('題目圖片抓不到,換一題', { person: last.name });
+    }
+    return last ? { person: last, art: null } : null;
+  }
+
+  async #take(room: Room): Promise<Question | null> {
+    const question = await (room.upcoming ?? this.#prepare(room));
+    room.upcoming = null;
+    return question;
+  }
+
+  // ── 秘密答案 ───────────────────────────────────────────────────────────
+
+  #touch(room: Room, via: Tokened): void {
+    const seat = room.seats.get(via.user.id);
+    if (seat) {
+      seat.via = via;
+      seat.at = this.#now();
+    } else {
+      room.seats.set(via.user.id, { via, at: this.#now(), secret: null });
+    }
+  }
+
+  async #secretPayload(room: Room): Promise<{ content: string; files: AttachmentBuilder[] }> {
+    const person = room.game.turn?.person;
+    const content = person ? `答案是 **${personLabel(person)}**，別說出來！` : '';
+    const card = await room.secret;
+    return { content, files: card ? [new AttachmentBuilder(card, { name: CARD_NAME })] : [] };
+  }
+
+  /** 把答案推給所有不用猜的人。推不到的記下來,畫面會請他們自己按。 */
+  async #deliver(room: Room): Promise<void> {
+    const turn = room.game.turn;
+    if (!turn) return;
+    const payload = await this.#secretPayload(room).catch(() => null);
+    await Promise.all(
+      room.game.active
+        .filter((p) => p.id !== turn.playerId)
+        .map(async (p) => {
+          const seat = room.seats.get(p.id);
+          try {
+            if (!payload || !seat || this.#now() - seat.at > TOKEN_MS) throw new Error('expired');
+            const { via } = seat;
+            const sent = await via.followUp({ ...payload, flags: MessageFlags.Ephemeral });
+            // 送出的途中已經換題:這張是舊答案,立刻收掉。
+            if (room.game.turn?.seq !== turn.seq) await via.deleteReply(sent.id);
+            else seat.secret = { via, messageId: sent.id };
+          } catch {
+            if (room.game.turn?.seq === turn.seq) room.missing.add(p.id);
+          }
+        }),
+    );
+    if (room.missing.size > 0) this.#refresh(room);
+  }
+
+  async #show(room: Room, interaction: ButtonInteraction): Promise<void> {
+    const { game } = room;
+    const id = interaction.user.id;
+    const turn = game.turn;
+    if (game.stage !== 'asking' || !turn) {
+      await whisper(interaction, '這一題已經結束了。');
+      return;
+    }
+    if (turn.playerId === id) {
+      await whisper(interaction, '這題是你要猜，不能看答案！');
+      return;
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    this.#touch(room, interaction);
+    const payload = await this.#secretPayload(room);
+    if (game.turn?.seq !== turn.seq) {
+      await interaction.editReply('這一題已經結束了。');
+      return;
+    }
+    const sent = await interaction.editReply(payload);
+    const seat = room.seats.get(id);
+    if (seat) seat.secret = { via: interaction, messageId: sent.id };
+    if (room.missing.delete(id)) this.#refresh(room);
+  }
+
+  /** 收掉上一題的答案,免得和新的混在一起。收不掉(token 過期)就算了。 */
+  #clearSecrets(room: Room): void {
+    for (const seat of room.seats.values()) {
+      const old = seat.secret;
+      seat.secret = null;
+      if (old) void old.via.deleteReply(old.messageId).catch(() => undefined);
+    }
+  }
+
+  // ── 畫面 ─────────────────────────────────────────────────────────────
+
+  /**
+   * 重畫。畫到一半又有人按,只會在畫完後補一次 —— 不排隊,
+   * 所以連按十下也只多畫一張,不會撞到 Discord 的頻率限制。
+   */
+  #refresh(room: Room, options: { readonly bottom?: boolean } = {}): void {
+    if (room.closed) return;
+    if (options.bottom) room.bottom = true;
+    if (room.drawing) {
+      room.again = true;
+      return;
+    }
+    room.drawing = this.#draw(room)
+      .catch((err: unknown) => this.#log.error('猜人名畫面更新失敗', { error: String(err) }))
+      .finally(() => {
+        room.drawing = null;
+        if (room.again) {
+          room.again = false;
+          this.#refresh(room);
+        }
+      });
+  }
+
+  async #draw(room: Room): Promise<void> {
+    const view = await this.#view(room);
+    if (!view) return;
+    const move = room.panel === null || (room.bottom && room.buried > 0) || room.buried >= BURIED;
+    room.bottom = false;
+    const files = [new AttachmentBuilder(view.card, { name: CARD_NAME })];
+    const body = { content: view.content, components: view.rows, files };
+
+    if (!move && room.panel) {
+      try {
+        await room.panel.edit({ ...body, attachments: [], allowedMentions: { parse: [] } });
+        return;
+      } catch (err) {
+        // 10008 = 訊息被人刪了,重貼一張就好。
+        if (!(err instanceof DiscordAPIError) || err.code !== 10008) throw err;
+      }
+    }
+    const old = room.panel;
+    const guesser = room.game.turn?.playerId;
+    const ping = room.ping && guesser ? { users: [guesser] } : { parse: [] };
+    room.ping = false;
+    room.buried = 0;
+    room.panel = await room.channel.send({ ...body, allowedMentions: ping });
+    await old?.delete().catch(() => undefined);
+  }
+
+  async #view(room: Room): Promise<{ content: string; card: Buffer; rows: Row[] } | null> {
+    const { game } = room;
+    if (game.stage === 'lobby') {
+      return { content: '', card: await lobbyCard(game), rows: lobbyRows(room.id, game) };
+    }
+    if (game.stage === 'asking' && game.turn) {
+      const { turn } = game;
+      const lines = [`<@${turn.playerId}> 輪到你猜！`];
+      if (game.settings.limit.kind === 'time') {
+        lines[0] += ` <t:${Math.floor(turn.dueAt / 1000)}:R> 時間到`;
+      }
+      if (room.notice) lines.push(room.notice);
+      if (room.missing.size > 0) {
+        const names = [...room.missing].map((id) => `<@${id}>`).join(' ');
+        lines.push(`${names} 請按「看答案」，你還沒收到這題的答案`);
+      }
+      return {
+        content: lines.join('\n'),
+        card: await turnCard(game, turn, this.#now()),
+        rows: turnRows(room.id, game, turn),
+      };
+    }
+    if (game.stage === 'reveal' && game.outcome) {
+      const { outcome } = game;
+      return {
+        content: `答案是 **${personLabel(outcome.person)}**`,
+        card: await revealCard(game, outcome, room.question?.art ?? null),
+        rows: revealRows(room.id, game.upcoming() === null),
+      };
+    }
+    if (game.stage === 'over') {
+      return { content: '', card: await resultCard(game), rows: overRows(room.id) };
+    }
+    return null;
+  }
+
+  /** 等畫到一半的那張畫完,而且不再補畫。 */
+  async #settled(room: Room): Promise<void> {
+    while (room.drawing) {
+      room.again = false;
+      await room.drawing;
+    }
+  }
+
+  /** 目前的訊息留在頻道當紀錄,只拿掉按鈕;接下來會貼新的一則。 */
+  async #retirePanel(room: Room, content?: string): Promise<void> {
+    await this.#settled(room);
+    const old = room.panel;
+    room.panel = null;
+    if (!old) return;
+    void old
+      .edit({ components: [], ...(content === undefined ? {} : { content }) })
+      .catch(() => undefined);
+  }
+
+  #find(channelId: string, parsed: ParsedId): Room | null {
+    const room = this.#rooms.get(channelId);
+    return room?.id === parsed.game ? room : null;
+  }
+}
+
+function profileOf(member: GuildMember): Profile {
+  return {
+    id: member.id,
+    name: member.displayName,
+    avatarUrl: member.displayAvatarURL({ extension: 'png', size: 256 }),
+  };
+}
+
+type Repliable = ChatInputCommandInteraction | MessageComponentInteraction | ModalSubmitInteraction;
+
+/** 只有按的人看得到的一句話。 */
+async function whisper(
+  interaction: Repliable,
+  content: string,
+  components: readonly Row[] = [],
+): Promise<void> {
+  await interaction.reply({ content, components, flags: MessageFlags.Ephemeral });
+}

@@ -23,9 +23,12 @@ services:
       PLATFORM_API_URL: http://hestia:8088/api
       # 拍立得樣板的手寫字:theatron 的素材,唯讀掛進來(不複製進映像,一個檔案一個家)
       CARD_BRUSH_FONT: /fonts/brush.ttf
+      # 猜人名的題庫:notes/ 是唯一權威,唯讀掛進來;改了題庫下一場就生效,不必重建
+      GUESS_POOL_PATH: /data/guess/題庫.csv
       STENTOR_HEALTH_PORT: '8090'
     volumes:
       - ../../theatron/sources/lunjian/lab/font/王漢宗中行書繁.ttf:/fonts/brush.ttf:ro
+      - ../../notes/猜人名題庫:/data/guess:ro
     depends_on:
       hestia:
         condition: service_healthy

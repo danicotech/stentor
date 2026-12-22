@@ -30,6 +30,7 @@ export default {
         'render',
         'consumers',
         'music',
+        'guess',
         'config',
         'docs',
         'lint',

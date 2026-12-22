@@ -16,6 +16,7 @@ import type { ActivityBackend } from '../activity/backend.ts';
 import type { Config } from '../config/env.ts';
 import type { RouteRegistry } from '../routing/registry.ts';
 import type { Logger } from '../shared/log.ts';
+import { GUESS_COMMAND } from '../guess/commands.ts';
 import { musicCommands } from '../music/commands.ts';
 import { platformCommands } from './definitions.ts';
 
@@ -33,10 +34,11 @@ export async function collectCommands(
   activity: Pick<ActivityBackend, 'describeCommands'>,
   log: Logger,
 ): Promise<CollectResult> {
-  // 音樂指令不在路由表裡(gateway 直接攔),但一樣要註冊到 Discord。
+  // 音樂與猜人名的指令不在路由表裡(gateway 直接攔),但一樣要註冊到 Discord。
   const commands: RESTPostAPIApplicationCommandsJSONBody[] = [
     ...platformCommands(),
     ...musicCommands(),
+    GUESS_COMMAND,
   ];
   const problems: string[] = [];
 

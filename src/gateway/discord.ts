@@ -26,6 +26,7 @@ import type { ChannelPublisher } from '../consumers/announcements.ts';
 import type { MessagePayload } from '../render/view.ts';
 import { toDiscordMessage } from '../render/view.ts';
 import type { Logger } from '../shared/log.ts';
+import type { GuessCommands } from '../guess/commands.ts';
 import type { MusicCommands } from '../music/commands.ts';
 import type { MusicManager } from '../music/manager.ts';
 import { DiscordResponder, fromCommand, fromComponent, fromModal } from './adapter.ts';
@@ -64,6 +65,8 @@ export interface GatewayDeps {
    * 走不了「互動抽象 → RenderResult」那條路(music/commands.ts 開頭有說明)。
    */
   readonly music: { readonly commands: MusicCommands; readonly manager: MusicManager };
+  /** 猜人名同樣在路由表之前攔下:要開輸入框、推送只有本人看得到的答案圖。 */
+  readonly guess: GuessCommands;
   readonly log: Logger;
 }
 
@@ -86,7 +89,7 @@ function snapshot(state: VoiceState, peerCount: number): VoiceStateSnapshot {
 }
 
 export function createGateway(deps: GatewayDeps): Gateway {
-  const { config, dispatcher, voice, messages, music, log } = deps;
+  const { config, dispatcher, voice, messages, music, guess, log } = deps;
 
   const client = new DiscordJsClient({
     intents: intentsFor(config),
@@ -113,6 +116,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
           await music.commands.handleSlash(interaction);
           return;
         }
+        if (guess.handles(interaction.commandName)) {
+          await guess.handleSlash(interaction);
+          return;
+        }
         await dispatcher.dispatch(fromCommand(interaction), new DiscordResponder(interaction));
         return;
       }
@@ -121,12 +128,20 @@ export function createGateway(deps: GatewayDeps): Gateway {
           await music.commands.handleComponent(interaction);
           return;
         }
+        if (guess.handlesComponent(interaction.customId)) {
+          await guess.handleComponent(interaction);
+          return;
+        }
         await dispatcher.dispatch(fromComponent(interaction), new DiscordResponder(interaction));
         return;
       }
       if (interaction.isModalSubmit()) {
         if (music.commands.handlesComponent(interaction.customId)) {
           await music.commands.handleModal(interaction);
+          return;
+        }
+        if (guess.handlesComponent(interaction.customId)) {
+          await guess.handleModal(interaction);
           return;
         }
         await dispatcher.dispatch(fromModal(interaction), new DiscordResponder(interaction));
@@ -153,6 +168,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   client.on(Events.MessageCreate, (message: Message) => {
     if (message.author.bot || !message.guildId) return;
+    guess.onMessage(message);
     if (config.musicPrefixEnabled) {
       void music.commands
         .handlePrefix(message)

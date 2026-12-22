@@ -20,6 +20,7 @@ import { MessageRecorder } from './activitylog/messages.ts';
 import { AnnouncementDispatcher } from './consumers/announcements.ts';
 import { AnnouncementPuller } from './consumers/puller.ts';
 import { collectCommands, registerCommands } from './commands/register.ts';
+import { GuessCommands } from './guess/commands.ts';
 import { YtDlp } from './music/ytdlp.ts';
 import { MusicManager } from './music/manager.ts';
 import { MusicCommands } from './music/commands.ts';
@@ -79,12 +80,16 @@ async function main(): Promise<void> {
   });
   const musicCommands = new MusicCommands({ manager: musicManager, playlists, log });
 
+  // 猜人名:一場遊戲的狀態也只活在這個 process 裡,不碰點數、不進 hestia。
+  const guess = new GuessCommands({ log });
+
   const gateway = createGateway({
     config,
     dispatcher,
     voice,
     messages,
     music: { commands: musicCommands, manager: musicManager },
+    guess,
     log,
   });
   new MusicPanel({ client: gateway.client, manager: musicManager, log });
@@ -135,6 +140,7 @@ async function main(): Promise<void> {
     clearInterval(flushTimer);
     puller.stop();
     musicManager.destroyAll();
+    guess.destroyAll();
     void messages
       .flush()
       .catch(() => undefined)

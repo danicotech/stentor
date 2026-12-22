@@ -57,6 +57,7 @@ src/
 ├── platform/    hestia 的 client;以及 hestia 還沒提供的能力的接縫
 ├── activity/    活動服務的 client(依前綴建、快取)
 ├── commands/    平台自己的指令與它們的 Discord 定義
+├── guess/       猜人名(/guess),見下面
 ├── activitylog/ voiceStateUpdate / 訊息 / 表情 → hestia 的活動記錄 API
 ├── consumers/   outbox 事件 → 頻道推播
 ├── announce/    規則頻道的資料告知文案
@@ -67,6 +68,15 @@ tests/
 deploy/
 docs/
 ```
+
+### 猜人名
+
+`/guess` 開一場,一個人猜、其他人看得到答案並回答是或不是。和音樂一樣在 gateway 就被攔下、不走路由表:
+它不是活動,不碰點數,一場的狀態只活在這個 process 裡,重啟就沒了。
+
+- 題庫是 `../notes/猜人名題庫/題庫.csv`(`GUESS_POOL_PATH` 可改),不進這個 repo;檔案改了,下一場就生效
+- 規則在 `game.ts`(純邏輯),畫面在 `cards.ts`,Discord 那一側在 `commands.ts`
+- 在頻道打「是 / 不是」要能算回答,要收得到訊息內容:`MUSIC_PREFIX_ENABLED`(預設開)或 `DISCORD_MESSAGE_CONTENT_INTENT` 其中一個;都關掉就用按鈕
 
 ## 它不做的事
 
