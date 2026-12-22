@@ -337,6 +337,19 @@ describe('猜人名的一場', () => {
     w.commands.destroyAll();
   });
 
+  test('投票跳過:過半數就公布並換下一位;輪到的人按了只會被提醒', async () => {
+    const w = await playing('乙', '丙', '丁');
+    await w.press('甲', 'skip');
+    assert.match(w.lastWhisper('甲') ?? '', /棄權/);
+    await w.press('乙', 'skip');
+    assert.match(JSON.stringify(w.panel), /投票跳過（1\/2）/);
+    await w.press('丙', 'skip');
+    assert.match(w.panel?.content ?? '', /^答案是/);
+    await w.press('乙', 'next');
+    assert.match(w.panel?.content ?? '', /<@乙> 輪到你猜/);
+    w.commands.destroyAll();
+  });
+
   test('互動過期:推不到的人會被請去按「看答案」,按了就拿得到', async () => {
     const w = await playing('乙');
     w.expired = true;

@@ -6,7 +6,8 @@
 import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export type GroupId = 'creator' | 'vtuber' | 'star' | 'history' | 'fiction' | 'anime' | 'game';
+export type GroupId =
+  'creator' | 'vtuber' | 'star' | 'history' | 'fiction' | 'anime' | 'game' | 'pokemon';
 
 export const GROUP_IDS: readonly GroupId[] = [
   'creator',
@@ -16,6 +17,7 @@ export const GROUP_IDS: readonly GroupId[] = [
   'fiction',
   'anime',
   'game',
+  'pokemon',
 ];
 
 export const GROUP_LABEL: Readonly<Record<GroupId, string>> = {
@@ -26,17 +28,19 @@ export const GROUP_LABEL: Readonly<Record<GroupId, string>> = {
   fiction: '小說神話影視',
   anime: '動漫人物',
   game: '遊戲角色',
+  pokemon: '寶可夢',
 };
 
 /** 混合包。custom 的內容由房主勾選,其餘固定。 */
-export type PackId = 'all' | 'real' | 'fictional' | 'custom';
+export type PackId = 'all' | 'real' | 'fictional' | 'pokemon' | 'custom';
 
 export const PACKS: Readonly<
   Record<PackId, { readonly label: string; readonly groups: readonly GroupId[] }>
 > = {
   all: { label: '大混合', groups: GROUP_IDS },
   real: { label: '真人', groups: ['creator', 'star', 'history'] },
-  fictional: { label: '非人類', groups: ['vtuber', 'fiction', 'anime', 'game'] },
+  fictional: { label: '非人類', groups: ['vtuber', 'fiction', 'anime', 'game', 'pokemon'] },
+  pokemon: { label: '寶可夢', groups: ['pokemon'] },
   custom: { label: '自訂', groups: GROUP_IDS },
 };
 
@@ -102,6 +106,7 @@ const CATEGORY_GROUP: Readonly<Record<string, GroupId>> = {
   小說神話影視: 'fiction',
   動漫人物: 'anime',
   遊戲角色: 'game',
+  寶可夢: 'pokemon',
 };
 
 export function toPeople(text: string): Person[] {

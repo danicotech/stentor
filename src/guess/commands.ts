@@ -361,6 +361,19 @@ export class GuessCommands {
         await this.#pass(room, id, seq);
         return;
 
+      case 'skip': {
+        if (game.turn?.playerId === id) {
+          await whisper(interaction, '這是你的回合，想跳過請按「棄權」。');
+          return;
+        }
+        const result = game.voteSkip(id, seq, this.#now());
+        const acked = this.#acked(interaction.deferUpdate());
+        if (result === 'skipped') this.#revealed(room);
+        else if (result === 'counted') this.#refresh(room);
+        if (await acked) this.#touch(room, interaction);
+        return;
+      }
+
       case 'forfeit':
         if (game.turn?.playerId !== id || game.turn.seq !== seq) {
           await whisper(interaction, '還沒輪到你。');

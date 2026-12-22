@@ -61,6 +61,7 @@ describe('題庫', () => {
         '網紅明星,阿滴,,台灣 YouTuber,u\n' +
         '網紅明星,兔田佩克拉,Pekora、佩克拉,VTuber／hololive,u\n' +
         '動漫人物,孫悟空(七龍珠),悟空、孫悟空,七龍珠,u\n' +
+        '寶可夢,皮卡丘,Pikachu,寶可夢 第1代・電,u\n' +
         '不認識的類別,某人,,,u\n',
     );
     assert.deepEqual(
@@ -69,6 +70,7 @@ describe('題庫', () => {
         ['阿滴', 'creator', []],
         ['兔田佩克拉', 'vtuber', ['Pekora', '佩克拉']],
         ['孫悟空', 'anime', ['悟空']],
+        ['皮卡丘', 'pokemon', ['Pikachu']],
       ],
     );
   });
@@ -284,6 +286,35 @@ describe('一場遊戲', () => {
     assert.equal(verdictOf(entry), 'split');
     game.vote('b', false);
     assert.equal(verdictOf(entry), 'no');
+  });
+
+  test('投票跳過:不用猜的人過半數才算,可以收回,輪到的人不能投', () => {
+    const game = started({ rounds: 2 }, ['a', 'b', 'c', 'd']);
+    const { seq } = turnOf(game);
+    assert.equal(game.skipsNeeded, 2);
+    assert.equal(game.voteSkip('a', seq, 0), 'closed');
+    assert.equal(game.voteSkip('路人', seq, 0), 'closed');
+    assert.equal(game.voteSkip('b', seq, 0), 'counted');
+    assert.equal(game.voteSkip('b', seq, 0), 'counted', '收回');
+    assert.equal(turnOf(game).skips.size, 0);
+    game.voteSkip('b', seq, 0);
+    assert.equal(game.voteSkip('c', seq, 0), 'skipped');
+    assert.deepEqual([game.outcome?.reason, game.outcome?.points], ['voted', 0]);
+    assert.equal(game.voteSkip('d', seq, 0), 'closed');
+    game.next(person('x'), 0);
+    assert.deepEqual([turnOf(game).playerId, turnOf(game).skips.size], ['b', 0]);
+  });
+
+  test('投票跳過:PASS 換題後票還在;有人退出時門檻跟著降', () => {
+    const game = started({ passes: 1 }, ['a', 'b', 'c', 'd', 'e']);
+    const { seq } = turnOf(game);
+    assert.equal(game.skipsNeeded, 3);
+    game.voteSkip('b', seq, 0);
+    game.voteSkip('c', seq, 0);
+    game.pass('a', seq, person('新題'), 0);
+    assert.equal(turnOf(game).skips.size, 2);
+    game.leave('d', 0);
+    assert.equal(game.outcome?.reason, 'voted');
   });
 
   test('退出:輪到的人退出就公布;之後跳過他;剩一個人就結束', () => {

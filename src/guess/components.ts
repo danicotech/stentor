@@ -49,6 +49,7 @@ export const ACTIONS = [
   'yes',
   'no',
   'leave-yes',
+  'skip',
   'next',
   'again',
   'end',
@@ -122,6 +123,7 @@ export function turnRows(id: string, game: GuessGame, turn: Turn): Row[] {
       button(customId('yes', id, seq, asked), '是', ButtonStyle.Success, !asked),
       button(customId('no', id, seq, asked), '不是', ButtonStyle.Danger, !asked),
       button(customId('show', id, seq), '看答案'),
+      button(customId('skip', id, seq), `投票跳過（${turn.skips.size}/${game.skipsNeeded}）`),
       button(customId('leave', id, seq), '退出遊戲'),
     ),
   ];
@@ -150,7 +152,8 @@ export function confirmRow(action: 'forfeit-yes' | 'leave-yes' | 'end', id: stri
 const PACK_HINT: Readonly<Record<PackId, string>> = {
   all: '所有分類都有',
   real: 'YouTuber、實況主、明星、歷史人物',
-  fictional: '動漫、遊戲、小說影視、VTuber',
+  fictional: '動漫、遊戲、寶可夢、小說影視、VTuber',
+  pokemon: '全國圖鑑全部的寶可夢',
   custom: '自己勾選分類',
 };
 

@@ -496,6 +496,7 @@ const HEADLINE: Readonly<Record<EndReason, (name: string) => string>> = {
   tries: (name) => `次數用完，${name} 沒猜出來`,
   idle: (name) => `${name} 太久沒動作，先跳過`,
   forfeit: (name) => `${name} 棄權`,
+  voted: (name) => `大家投票跳過 ${name}`,
   left: (name) => `${name} 這一輪結束`,
 };
 

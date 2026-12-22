@@ -86,10 +86,12 @@ export interface Turn {
   readonly person: Person;
   readonly startedAt: number;
   readonly entries: Entry[];
+  /** 投票要跳過這位玩家的人。PASS 換題後還算數:投的是這一輪,不是這一題。 */
+  readonly skips: Set<string>;
   dueAt: number;
 }
 
-export type EndReason = 'solved' | 'time' | 'tries' | 'idle' | 'forfeit' | 'left';
+export type EndReason = 'solved' | 'time' | 'tries' | 'idle' | 'forfeit' | 'voted' | 'left';
 
 export interface Outcome {
   readonly reason: EndReason;
@@ -244,13 +246,32 @@ export class GuessGame {
     if (timed && now >= old.dueAt) return null;
     (this.player(id) as Player).passesLeft -= 1;
     this.#silent = 0;
-    this.#open(person, timed ? old.startedAt : now);
+    this.#open(person, timed ? old.startedAt : now, old.skips);
     return old.person;
   }
 
   forfeit(id: string, seq: number, now: number): boolean {
     if (this.#current(seq)?.playerId !== id) return false;
     this.#close('forfeit', now);
+    return true;
+  }
+
+  /** 要幾票才跳過:不用猜的人過半數。 */
+  get skipsNeeded(): number {
+    return Math.floor((this.active.length - 1) / 2) + 1;
+  }
+
+  /** 投票跳過輪到的人;再按一次收回。票數夠了這一輪就 0 分結束。 */
+  voteSkip(id: string, seq: number, now: number): 'closed' | 'counted' | 'skipped' {
+    const turn = this.#current(seq);
+    if (!turn || turn.playerId === id || !this.player(id)) return 'closed';
+    if (!turn.skips.delete(id)) turn.skips.add(id);
+    return this.#skipIfEnough(now) ? 'skipped' : 'counted';
+  }
+
+  #skipIfEnough(now: number): boolean {
+    if (!this.turn || this.turn.skips.size < this.skipsNeeded) return false;
+    this.#close('voted', now);
     return true;
   }
 
@@ -267,6 +288,10 @@ export class GuessGame {
       (this.turn?.playerId === id || this.active.length < MIN_PLAYERS)
     ) {
       this.#close('left', now);
+    } else if (this.stage === 'asking') {
+      // 人變少,門檻也跟著降。
+      this.turn?.skips.delete(id);
+      this.#skipIfEnough(now);
     }
     return true;
   }
@@ -302,7 +327,7 @@ export class GuessGame {
     }
   }
 
-  #open(person: Person, startedAt: number): void {
+  #open(person: Person, startedAt: number, skips = new Set<string>()): void {
     const { limit } = this.settings;
     this.#seq += 1;
     this.#stirred = false;
@@ -314,6 +339,7 @@ export class GuessGame {
       person,
       startedAt,
       entries: [],
+      skips,
       dueAt: startedAt + (limit.kind === 'time' ? limit.seconds * 1000 : IDLE_SKIP_MS),
     };
   }

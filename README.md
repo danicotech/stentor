@@ -76,6 +76,7 @@ docs/
 
 - 題庫是 `../notes/猜人名題庫/題庫.csv`(`GUESS_POOL_PATH` 可改),不進這個 repo;檔案改了,下一場就生效
 - 規則在 `game.ts`(純邏輯),畫面在 `cards.ts`,Discord 那一側在 `commands.ts`
+- 其他人過半數按「投票跳過」,輪到的人這回合就 0 分結束
 - 在頻道打「是 / 不是」要能算回答,要收得到訊息內容:`MUSIC_PREFIX_ENABLED`(預設開)或 `DISCORD_MESSAGE_CONTENT_INTENT` 其中一個;都關掉就用按鈕
 
 ## 它不做的事
