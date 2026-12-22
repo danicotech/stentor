@@ -152,8 +152,9 @@ export function confirmRow(action: 'forfeit-yes' | 'leave-yes' | 'end', id: stri
 const PACK_HINT: Readonly<Record<PackId, string>> = {
   all: '所有分類都有',
   real: 'YouTuber、實況主、明星、歷史人物',
-  fictional: '動漫、遊戲、寶可夢、小說影視、VTuber',
+  fictional: '動漫、遊戲、寶可夢、帕魯、小說影視、VTuber',
   pokemon: '全國圖鑑全部的寶可夢',
+  pal: '《幻獸帕魯》全部的帕魯',
   custom: '自己勾選分類',
 };
 

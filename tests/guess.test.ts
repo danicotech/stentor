@@ -62,6 +62,7 @@ describe('題庫', () => {
         '網紅明星,兔田佩克拉,Pekora、佩克拉,VTuber／hololive,u\n' +
         '動漫人物,孫悟空(七龍珠),悟空、孫悟空,七龍珠,u\n' +
         '寶可夢,皮卡丘,Pikachu,寶可夢 第1代・電,u\n' +
+        '帕魯,棉悠悠,Lamball,幻獸帕魯・無,u\n' +
         '不認識的類別,某人,,,u\n',
     );
     assert.deepEqual(
@@ -71,6 +72,7 @@ describe('題庫', () => {
         ['兔田佩克拉', 'vtuber', ['Pekora', '佩克拉']],
         ['孫悟空', 'anime', ['悟空']],
         ['皮卡丘', 'pokemon', ['Pikachu']],
+        ['棉悠悠', 'pal', ['Lamball']],
       ],
     );
   });
