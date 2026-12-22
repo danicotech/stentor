@@ -71,6 +71,9 @@ const TICK_MS = 10_000;
 const BURIED = 6;
 const IMAGE_TRIES = 4;
 const RETRY_MS = 500;
+/** 畫面貼不出去時隔多久再貼、最多連續試幾次。 */
+const REPOST_MS = 2_000;
+const REPOST_TRIES = 5;
 
 type Tokened = ButtonInteraction | ModalSubmitInteraction | ChatInputCommandInteraction;
 
@@ -105,6 +108,8 @@ interface Room {
   /** 換題的過程要等圖,這段時間不接受第二次換題。 */
   switching: boolean;
   panel: Message | null;
+  /** 連續幾次沒貼成功。 */
+  misses: number;
   /** 畫面貼出後又來了幾則聊天。 */
   buried: number;
   missing: Set<string>;
@@ -468,6 +473,7 @@ export class GuessCommands {
       secret: null,
       switching: false,
       panel: null,
+      misses: 0,
       buried: 0,
       missing: new Set(),
       timer: null,
@@ -822,7 +828,14 @@ export class GuessCommands {
       return;
     }
     room.drawing = this.#draw(room)
-      .catch((err: unknown) => this.#log.error('猜人名畫面更新失敗', { error: String(err) }))
+      .catch((err: unknown) => {
+        this.#log.error('猜人名畫面更新失敗', { error: String(err) });
+        // 頻道裡沒有畫面就沒有按鈕可按,不能等下一次有人動作才補。
+        if (!room.panel && room.misses < REPOST_TRIES) {
+          room.misses += 1;
+          this.#later(REPOST_MS, () => this.#refresh(room));
+        }
+      })
       .finally(() => {
         room.drawing = null;
         if (room.again) {
@@ -847,14 +860,16 @@ export class GuessCommands {
       } catch (err) {
         // 10008 = 訊息被人刪了,重貼一張就好。
         if (!(err instanceof DiscordAPIError) || err.code !== 10008) throw err;
+        room.panel = null;
       }
     }
     const old = room.panel;
     const guesser = room.game.turn?.playerId;
     const ping = room.ping && guesser ? { users: [guesser] } : { parse: [] };
-    room.ping = false;
     room.buried = 0;
     room.panel = await room.channel.send({ ...body, allowedMentions: ping });
+    room.ping = false;
+    room.misses = 0;
     await old?.delete().catch(() => undefined);
   }
 
@@ -922,7 +937,7 @@ export class GuessCommands {
     }
   }
 
-  /** 答案卡要緊接在新題目上面:原本的訊息被聊天蓋過就重貼。 */
+  /** 答案卡要緊接在新題目上面:原本的訊息被聊天蓋過、被刪掉或改不動就重貼。 */
   async #showPassed(room: Room, old: Message | null, { outcome, art }: Reveal): Promise<void> {
     const body = {
       content: `<@${outcome.playerId}> 用了 PASS，答案是 **${personLabel(outcome.person)}**`,
@@ -933,8 +948,12 @@ export class GuessCommands {
       allowedMentions: { parse: [] },
     };
     if (old && room.buried === 0) {
-      await old.edit({ ...body, attachments: [] });
-      return;
+      try {
+        await old.edit({ ...body, attachments: [] });
+        return;
+      } catch (err) {
+        this.#log.warn('PASS 的答案卡改貼新的一則', { error: String(err) });
+      }
     }
     await room.channel.send(body);
     await old?.delete().catch(() => undefined);

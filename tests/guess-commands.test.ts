@@ -74,6 +74,9 @@ class World {
   /** 這些互動回應會失敗。 */
   readonly fail = new Set<string>();
   editDelay = 0;
+  /** 接下來幾次貼訊息、改訊息會失敗。 */
+  failSends = 0;
+  failEdits = 0;
 
   constructor(options: { pool?: string; revealMs?: number } = {}) {
     this.commands = new GuessCommands({
@@ -96,7 +99,8 @@ class World {
     isThread: () => false,
     permissionsFor: () => ({ has: () => true }),
     guild: { members: { me: {} } },
-    send: (body: Body) => Promise.resolve(this.#post(body)),
+    send: (body: Body) =>
+      this.failSends-- > 0 ? Promise.reject(new Error('500')) : Promise.resolve(this.#post(body)),
   };
 
   #post(body: Body) {
@@ -105,6 +109,7 @@ class World {
     return {
       edit: async (next: Body) => {
         if (this.editDelay > 0) await sleep(this.editDelay);
+        if (this.failEdits-- > 0) throw new Error('10008');
         record.body = { ...record.body, ...next };
       },
       delete: () => {
@@ -523,6 +528,29 @@ describe('Discord 出錯或很慢時,整場不會卡住', () => {
     await w.until('收場說明', () => /提前結束/.test(w.panel?.content ?? ''));
     await sleep(700);
     assert.match(w.panel?.content ?? '', /提前結束/);
+    w.commands.destroyAll();
+  });
+
+  test('PASS 時舊畫面改不動:答案卡改貼新的一則', async () => {
+    const w = await playing('乙');
+    const old = w.secretOf('乙') as string;
+    w.failEdits = 1;
+    await w.press('甲', 'pass');
+    assert.match(w.messages.at(-2)?.body.content ?? '', new RegExp(`答案是 \\*\\*${old}`));
+    assert.equal(w.messages.at(-2)?.body.files?.length, 1);
+    assert.equal(w.messages.at(-3)?.deleted, true, '舊題的按鈕不能留著');
+    w.commands.destroyAll();
+  });
+
+  test('換下一位時新題貼失敗:自己會再貼一次', async () => {
+    const w = await playing('乙');
+    await w.press('甲', 'forfeit');
+    await w.pressId('甲', w.confirmId('甲'));
+    w.failSends = 1;
+    await w.press('甲', 'next');
+    await w.until('補貼', () => /<@乙> 輪到你猜/.test(w.panel?.content ?? ''));
+    assert.ok(w.idOf('input'));
+    assert.deepEqual(w.panel?.allowedMentions?.users, ['乙'], '補貼的那則也要提醒到人');
     w.commands.destroyAll();
   });
 
