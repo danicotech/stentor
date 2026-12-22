@@ -51,6 +51,7 @@ import {
   REVEAL_MS,
   type Profile,
   type Settings,
+  type Turn,
 } from './game.ts';
 import { Deck, personLabel, PoolFile, type Person } from './pool.ts';
 
@@ -68,6 +69,7 @@ const TICK_MS = 10_000;
 /** 畫面上面被多少則聊天蓋過就重貼到最下面。 */
 const BURIED = 6;
 const IMAGE_TRIES = 4;
+const RETRY_MS = 500;
 
 type Tokened = ButtonInteraction | ModalSubmitInteraction | ChatInputCommandInteraction;
 
@@ -104,6 +106,8 @@ interface Room {
   ticker: NodeJS.Timeout | null;
   drawing: Promise<void> | null;
   again: boolean;
+  /** 正在換到新的一則訊息:這段時間不重畫,免得新題畫到舊訊息上。 */
+  moving: boolean;
   /** 收場了:之後任何重畫都不算。 */
   closed: boolean;
   bottom: boolean;
@@ -114,6 +118,8 @@ export interface GuessDeps {
   readonly log: Logger;
   readonly pool?: PoolFile;
   readonly now?: () => number;
+  /** 公布畫面停多久;測試用短的。 */
+  readonly revealMs?: number;
 }
 
 const YES = /^(是|是的|對|對啊|沒錯|yes|y)[\s!！。.~～]*$/i;
@@ -130,6 +136,7 @@ export class GuessCommands {
   readonly #log: Logger;
   readonly #pool: PoolFile;
   readonly #now: () => number;
+  readonly #revealMs: number;
   readonly #rooms = new Map<string, Room>();
   /** 頻道上次用的設定,下一場直接沿用。 */
   readonly #remembered = new Map<string, Settings>();
@@ -139,6 +146,7 @@ export class GuessCommands {
     this.#log = deps.log.child({ component: 'guess' });
     this.#pool = deps.pool ?? new PoolFile();
     this.#now = deps.now ?? Date.now;
+    this.#revealMs = deps.revealMs ?? REVEAL_MS;
   }
 
   handles(commandName: string): boolean {
@@ -223,8 +231,8 @@ export class GuessCommands {
       await whisper(interaction, '這一題已經結束了，這次輸入不算。');
       return;
     }
-    await interaction.deferUpdate();
-    this.#touch(room, interaction);
+    // 勝負已經定了:後續先排好再等 Discord 回應,回應失敗也不能讓整場停住。
+    const acked = this.#acked(interaction.deferUpdate());
     room.notice = '';
     if (room.game.stage === 'reveal') this.#revealed(room);
     else {
@@ -232,6 +240,7 @@ export class GuessCommands {
       // 有新的提問,畫面要在最下面,其他人才看得到要回答什麼。
       this.#refresh(room, { bottom: true });
     }
+    if (await acked) this.#touch(room, interaction);
   }
 
   /** gateway 對每則聊天訊息都會叫;只關心正在玩的頻道。 */
@@ -239,6 +248,7 @@ export class GuessCommands {
     const room = this.#rooms.get(message.channelId);
     if (!room) return;
     room.buried += 1;
+    room.game.stir(message.author.id);
     const yes = voteFromText(message.content);
     if (yes !== null && room.game.vote(message.author.id, yes)) this.#refresh(room);
   }
@@ -247,7 +257,7 @@ export class GuessCommands {
 
   async #press(
     room: Room,
-    { action, seq }: ParsedId,
+    { action, seq, entry }: ParsedId,
     interaction: ButtonInteraction<'cached'>,
     member: GuildMember,
   ): Promise<void> {
@@ -291,6 +301,7 @@ export class GuessCommands {
       return;
     }
 
+    game.stir(id);
     switch (action) {
       case 'settings':
         if (game.hostId !== id) {
@@ -329,7 +340,7 @@ export class GuessCommands {
         }
         await interaction.deferUpdate();
         this.#touch(room, interaction);
-        if (game.turn?.seq === seq && game.vote(id, action === 'yes')) this.#refresh(room);
+        if (game.turn?.seq === seq && game.vote(id, action === 'yes', entry)) this.#refresh(room);
         return;
       }
 
@@ -362,11 +373,13 @@ export class GuessCommands {
 
       case 'forfeit-yes': {
         const done = game.forfeit(id, seq, this.#now());
-        await interaction.update({
-          content: done ? '已棄權。' : '這一題已經結束了。',
-          components: [],
-        });
         if (done) this.#revealed(room);
+        await this.#acked(
+          interaction.update({
+            content: done ? '已棄權。' : '這一題已經結束了。',
+            components: [],
+          }),
+        );
         return;
       }
 
@@ -443,6 +456,7 @@ export class GuessCommands {
       ticker: null,
       drawing: null,
       again: false,
+      moving: false,
       closed: false,
       bottom: false,
       ping: false,
@@ -451,16 +465,16 @@ export class GuessCommands {
     this.#rooms.set(channel.id, room);
     room.timer = this.#later(LOBBY_MS, () => this.#abandon(room, '太久沒有開始，這場先收掉了。'));
     this.#touch(room, interaction);
-    if (interaction.isButton()) {
-      await interaction.update({ components: [] });
-      this.#refresh(room);
-      return;
-    }
     try {
-      await interaction.deferReply();
-      room.panel = await interaction.fetchReply();
+      if (interaction.isButton()) {
+        await interaction.update({ components: [] });
+      } else {
+        await interaction.deferReply();
+        room.panel = await interaction.fetchReply();
+      }
     } catch (err) {
       this.#stopTimers(room);
+      room.closed = true;
       this.#rooms.delete(channel.id);
       throw err;
     }
@@ -475,6 +489,7 @@ export class GuessCommands {
       this.#remembered.set(room.channel.id, settings);
       room.deck = new Deck(this.#pool.load(), groupsOf(settings));
       const question = await this.#take(room);
+      if (room.closed) return;
       if (!question || !room.game.start(question.person, this.#now())) {
         this.#log.warn('猜人名開不起來', { players: room.game.players.length });
         return;
@@ -495,7 +510,7 @@ export class GuessCommands {
     room.switching = true;
     try {
       const question = await this.#take(room);
-      if (!question) return;
+      if (!question || room.closed) return;
       const skipped = room.game.pass(id, seq, question.person, this.#now());
       if (!skipped) {
         // 等圖的時候這題剛好結束了,把題目還回去給下一位。
@@ -510,10 +525,17 @@ export class GuessCommands {
 
   async #next(room: Room): Promise<void> {
     const { game } = room;
-    if (game.stage !== 'reveal' || room.switching) return;
+    if (game.stage !== 'reveal' || room.closed) return;
+    if (room.switching) {
+      // 上一次換題還沒收尾(等圖很慢)。計時器只有一次,直接放棄的話就再也不會往下走。
+      this.#stopTimers(room);
+      room.timer = this.#later(RETRY_MS, () => this.#next(room));
+      return;
+    }
     room.switching = true;
     try {
       const question = game.upcoming() ? await this.#take(room) : null;
+      if (room.closed) return;
       // 等圖的時候可能有人退出,輪到誰以現在為準。
       game.next(question?.person ?? null, this.#now());
       if (question && game.turn) {
@@ -527,10 +549,11 @@ export class GuessCommands {
   }
 
   async #turnStarted(room: Room, question: Question, skipped?: Person): Promise<void> {
-    this.#clearSecrets(room);
-    await this.#retirePanel(room, skipped ? '這題已經 PASS，換題了。' : undefined);
-    const turn = room.game.turn;
+    const { turn } = room.game;
     if (!turn) return;
+    // 新題的狀態與計時全部先換好,才去等 Discord。等待的時候這題可能已經到期、
+    // 有人退出或整場被結束,那邊排好的計時器不能再被這裡蓋掉。
+    this.#clearSecrets(room);
     room.question = question;
     room.secret = secretCard(room.game, turn, question.art);
     // 先掛一個處理器:沒有人按「看答案」之前畫圖就失敗的話,不該變成 unhandled rejection。
@@ -540,8 +563,12 @@ export class GuessCommands {
     room.missing.clear();
     room.ping = true;
     this.#arm(room);
+    // 不等推送:Discord 很慢的時候,不該連換題也一起卡住。
+    void this.#deliver(room, turn).catch((err: unknown) =>
+      this.#log.warn('答案推送失敗', { error: String(err) }),
+    );
+    await this.#retirePanel(room, skipped ? '這題已經 PASS，換題了。' : undefined);
     this.#refresh(room);
-    await this.#deliver(room);
   }
 
   #revealed(room: Room): void {
@@ -549,7 +576,7 @@ export class GuessCommands {
     this.#clearSecrets(room);
     room.notice = '';
     room.missing.clear();
-    room.timer = this.#later(REVEAL_MS, () => this.#next(room));
+    room.timer = this.#later(this.#revealMs, () => this.#next(room));
     this.#refresh(room, { bottom: true });
   }
 
@@ -565,6 +592,9 @@ export class GuessCommands {
     const { game } = room;
     const wasAsking = game.stage === 'asking';
     if (!game.leave(id, this.#now())) return;
+    // 退出的人也要收掉答案,而且要趁還找得到那則訊息的時候。
+    const seat = room.seats.get(id);
+    if (seat) this.#dropSecret(seat);
     room.seats.delete(id);
     room.missing.delete(id);
     if (game.stage === 'over') {
@@ -601,6 +631,17 @@ export class GuessCommands {
     return timer;
   }
 
+  /** 等 Discord 收下回應。失敗只記下來:走到這裡時遊戲狀態已經改了,不能中斷。 */
+  async #acked(response: Promise<unknown>): Promise<boolean> {
+    try {
+      await response;
+      return true;
+    } catch (err) {
+      this.#log.warn('互動回應失敗', { error: String(err) });
+      return false;
+    }
+  }
+
   #stopTimers(room: Room): void {
     if (room.timer) clearTimeout(room.timer);
     if (room.ticker) clearInterval(room.ticker);
@@ -632,7 +673,8 @@ export class GuessCommands {
       if (!last) return null;
       const art = await loadArt(last.imageUrl);
       if (art) return { person: last, art };
-      this.#log.warn('題目圖片抓不到,換一題', { person: last.name });
+      // 最後一個會直接拿來出題,名字不能進 log。
+      if (i < IMAGE_TRIES - 1) this.#log.warn('題目圖片抓不到,換一題', { person: last.name });
     }
     return last ? { person: last, art: null } : null;
   }
@@ -663,10 +705,9 @@ export class GuessCommands {
   }
 
   /** 把答案推給所有不用猜的人。推不到的記下來,畫面會請他們自己按。 */
-  async #deliver(room: Room): Promise<void> {
-    const turn = room.game.turn;
-    if (!turn) return;
+  async #deliver(room: Room, turn: Turn): Promise<void> {
     const payload = await this.#secretPayload(room).catch(() => null);
+    if (!this.#asking(room, turn)) return;
     await Promise.all(
       room.game.active
         .filter((p) => p.id !== turn.playerId)
@@ -677,10 +718,11 @@ export class GuessCommands {
             const { via } = seat;
             const sent = await via.followUp({ ...payload, flags: MessageFlags.Ephemeral });
             // 送出的途中已經換題:這張是舊答案,立刻收掉。
-            if (room.game.turn?.seq !== turn.seq) await via.deleteReply(sent.id);
-            else seat.secret = { via, messageId: sent.id };
+            const seated = room.seats.get(p.id) === seat;
+            if (seated && this.#asking(room, turn)) this.#keepSecret(seat, via, sent.id);
+            else await via.deleteReply(sent.id);
           } catch {
-            if (room.game.turn?.seq === turn.seq) room.missing.add(p.id);
+            if (room.game.player(p.id) && this.#asking(room, turn)) room.missing.add(p.id);
           }
         }),
     );
@@ -702,23 +744,41 @@ export class GuessCommands {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     this.#touch(room, interaction);
     const payload = await this.#secretPayload(room);
-    if (game.turn?.seq !== turn.seq) {
-      await interaction.editReply('這一題已經結束了。');
+    const over = '這一題已經結束了。';
+    if (!this.#asking(room, turn)) {
+      await interaction.editReply(over);
       return;
     }
     const sent = await interaction.editReply(payload);
     const seat = room.seats.get(id);
-    if (seat) seat.secret = { via: interaction, messageId: sent.id };
+    if (!seat || !this.#asking(room, turn)) {
+      await interaction.editReply({ content: over, files: [], attachments: [] });
+      return;
+    }
+    this.#keepSecret(seat, interaction, sent.id);
     if (room.missing.delete(id)) this.#refresh(room);
   }
 
-  /** 收掉上一題的答案,免得和新的混在一起。收不掉(token 過期)就算了。 */
+  #asking(room: Room, turn: Turn): boolean {
+    return !room.closed && room.game.stage === 'asking' && room.game.turn?.seq === turn.seq;
+  }
+
+  /** 每個人畫面上只留一則答案:重按「看答案」時收掉前一則。 */
+  #keepSecret(seat: Seat, via: Tokened, messageId: string): void {
+    this.#dropSecret(seat);
+    seat.secret = { via, messageId };
+  }
+
+  /** 收不掉(token 過期)就算了。 */
+  #dropSecret(seat: Seat): void {
+    const old = seat.secret;
+    seat.secret = null;
+    if (old) void old.via.deleteReply(old.messageId).catch(() => undefined);
+  }
+
+  /** 收掉上一題的答案,免得和新的混在一起。 */
   #clearSecrets(room: Room): void {
-    for (const seat of room.seats.values()) {
-      const old = seat.secret;
-      seat.secret = null;
-      if (old) void old.via.deleteReply(old.messageId).catch(() => undefined);
-    }
+    for (const seat of room.seats.values()) this.#dropSecret(seat);
   }
 
   // ── 畫面 ─────────────────────────────────────────────────────────────
@@ -728,7 +788,7 @@ export class GuessCommands {
    * 所以連按十下也只多畫一張,不會撞到 Discord 的頻率限制。
    */
   #refresh(room: Room, options: { readonly bottom?: boolean } = {}): void {
-    if (room.closed) return;
+    if (room.closed || room.moving) return;
     if (options.bottom) room.bottom = true;
     if (room.drawing) {
       room.again = true;
@@ -817,7 +877,9 @@ export class GuessCommands {
 
   /** 目前的訊息留在頻道當紀錄,只拿掉按鈕;接下來會貼新的一則。 */
   async #retirePanel(room: Room, content?: string): Promise<void> {
+    room.moving = true;
     await this.#settled(room);
+    room.moving = false;
     const old = room.panel;
     room.panel = null;
     if (!old) return;

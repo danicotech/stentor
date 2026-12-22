@@ -120,6 +120,16 @@ describe('比對答案', () => {
     [person('L'), 'L', true],
     [person('L'), 'Luffy', false],
     [person('隆'), '他是隆嗎', false],
+    [vegeta, '我猜應該是貝吉塔吧', true],
+    [vegeta, '他是不是貝吉塔？', true],
+    [vegeta, '他是貝吉塔的朋友嗎？', false],
+    [person('埼玉', { aliases: ['一拳超人'] }), '他是一拳超人的角色嗎？', false],
+    [person('埼玉', { aliases: ['一拳超人'] }), '他是埼玉嗎？', true],
+    [person('真人'), '他是真人嗎？', false],
+    [person('真人'), '真人？', false],
+    [person('真人'), '真人', true],
+    [person('武藤遊戲', { aliases: ['遊戲'] }), '他是遊戲角色嗎', false],
+    [person('義呆利英國', { aliases: ['英國'] }), '他是英國人嗎', false],
   ] as const) {
     test(`${who.name} ← 「${text}」${expected ? '算對' : '不算'}`, () => {
       assert.equal(isCorrect(who, text), expected);
@@ -291,6 +301,42 @@ describe('一場遊戲', () => {
     assert.equal(game.ranking().length, 3, '退出的人還在排名裡');
   });
 
+  test('有人沒輸入就退出,不會讓後面的人還沒輪到就收場', () => {
+    const game = started({ limit: { kind: 'time', seconds: 60 } });
+    game.leave('a', 0);
+    game.next(person('x'), 0);
+    game.expire(60_000);
+    game.next(person('x'), 60_000);
+    assert.equal(turnOf(game).playerId, 'c');
+  });
+
+  test('用語音問答、沒有人按輸入:只要有人按過按鈕或說過話就繼續', () => {
+    const game = started({ rounds: 2, limit: { kind: 'time', seconds: 60 } });
+    let now = 0;
+    let turns = 0;
+    while (game.stage !== 'over') {
+      game.stir('b');
+      now += 60_000;
+      game.expire(now);
+      game.next(person('x'), now);
+      turns += 1;
+    }
+    assert.equal(turns, 6);
+  });
+
+  test('回答記在他看到的那一問,不會跑到剛送出的下一問', () => {
+    const game = started();
+    const { seq, entries } = turnOf(game);
+    game.submit('a', seq, '第一問', 0);
+    game.submit('a', seq, '第二問', 0);
+    assert.equal(game.vote('b', false, 1), true);
+    assert.deepEqual(
+      entries.map((e) => verdictOf(e)),
+      ['no', 'pending'],
+    );
+    assert.equal(game.vote('b', true, 9), false);
+  });
+
   test('等人時全部離開就收掉', () => {
     const game = new GuessGame(profile('a'));
     game.leave('a', 0);
@@ -317,6 +363,12 @@ describe('按鈕與選單', () => {
       action: 'forfeit-yes',
       game: 'abc',
       seq: 12,
+    });
+    assert.deepEqual(parseId(customId('yes', 'abc', 12, 3)), {
+      action: 'yes',
+      game: 'abc',
+      seq: 12,
+      entry: 3,
     });
     for (const id of ['music:join:a:0', 'guess:什麼:a:0', 'guess:join']) {
       assert.equal(parseId(id), null);

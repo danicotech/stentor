@@ -122,8 +122,10 @@ export class GuessGame {
   round = 0;
   #seat = -1;
   #seq = 0;
-  /** 連續幾輪完全沒有人輸入;大家都離開時用來收場。 */
+  /** 連續幾輪完全沒有動靜;大家都離開時用來收場。 */
   #silent = 0;
+  /** 這一輪有沒有人按過按鈕或說過話。 */
+  #stirred = false;
 
   constructor(host: Profile, settings: Settings = DEFAULT_SETTINGS) {
     this.hostId = host.id;
@@ -198,10 +200,23 @@ export class GuessGame {
     return 'wrong';
   }
 
-  /** 對最新一則提問回答是 / 不是;可以改。回 false = 現在沒有東西可以回答。 */
-  vote(id: string, yes: boolean): boolean {
+  /** 玩家有動作(按鈕、聊天)。用語音問答的人不一定會按「輸入」,不能當成都離開了。 */
+  stir(id: string): void {
+    if (!this.player(id)) return;
+    this.#stirred = true;
+    this.#silent = 0;
+  }
+
+  /**
+   * 對提問回答是 / 不是;可以改。回 false = 現在沒有東西可以回答。
+   *
+   * 按鈕會帶提問的編號:按下去的同時剛好來了新的提問,票要記在他看到的那一則。
+   * 聊天沒有編號,算最新一則。
+   */
+  vote(id: string, yes: boolean, number?: number): boolean {
     const turn = this.turn;
-    const entry = turn?.entries.at(-1);
+    const entry =
+      number === undefined ? turn?.entries.at(-1) : turn?.entries.find((e) => e.number === number);
     if (this.stage !== 'asking' || !turn || !entry || turn.playerId === id || !this.player(id)) {
       return false;
     }
@@ -290,6 +305,7 @@ export class GuessGame {
   #open(person: Person, startedAt: number): void {
     const { limit } = this.settings;
     this.#seq += 1;
+    this.#stirred = false;
     this.outcome = null;
     this.stage = 'asking';
     this.turn = {
@@ -304,7 +320,9 @@ export class GuessGame {
 
   #close(reason: EndReason, now: number, points = 0): void {
     const turn = this.turn as Turn;
-    this.#silent = turn.entries.length === 0 && reason !== 'forfeit' ? this.#silent + 1 : 0;
+    // 退出的人不算「沒動靜」:他已經不在人數裡,算進去會讓後面的人還沒輪到就收場。
+    if (turn.entries.length > 0 || this.#stirred || reason === 'forfeit') this.#silent = 0;
+    else if (reason !== 'left') this.#silent += 1;
     this.stage = 'reveal';
     this.outcome = {
       reason,

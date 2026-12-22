@@ -1,6 +1,6 @@
 // 猜人名的按鈕、選單與輸入框。
 //
-// custom_id 一律是 `guess:<動作>:<場次>[:<題號>]`。場次與題號讓舊訊息上的按鈕
+// custom_id 一律是 `guess:<動作>:<場次>:<題號>[:<第幾問>]`。場次與題號讓舊訊息上的按鈕
 // 失效得很明確:Bot 重啟、換題之後按到舊按鈕,只會得到「已經結束」,不會誤觸新題。
 
 import {
@@ -59,17 +59,21 @@ export interface ParsedId {
   readonly action: Action;
   readonly game: string;
   readonly seq: number;
+  /** 「是 / 不是」回答的是第幾問。 */
+  readonly entry?: number;
 }
 
-export function customId(action: Action, game: string, seq = 0): string {
-  return `${GUESS_PREFIX}${action}:${game}:${seq}`;
+export function customId(action: Action, game: string, seq = 0, entry?: number): string {
+  return `${GUESS_PREFIX}${action}:${game}:${seq}${entry === undefined ? '' : `:${entry}`}`;
 }
 
 export function parseId(id: string): ParsedId | null {
-  const [prefix, action, game, seq] = id.split(':');
+  const [prefix, action, game, seq, entry] = id.split(':');
   if (`${prefix}:` !== GUESS_PREFIX || !game) return null;
   const known = ACTIONS.find((a) => a === action);
-  return known ? { action: known, game, seq: Number(seq ?? 0) } : null;
+  if (!known) return null;
+  const parsed = { action: known, game, seq: Number(seq ?? 0) };
+  return entry === undefined ? parsed : { ...parsed, entry: Number(entry) };
 }
 
 export type Row = APIActionRowComponent<APIComponentInMessageActionRow>;
@@ -102,7 +106,7 @@ export function lobbyRows(id: string, game: GuessGame): Row[] {
 export function turnRows(id: string, game: GuessGame, turn: Turn): Row[] {
   const { seq } = turn;
   const passes = game.player(turn.playerId)?.passesLeft ?? 0;
-  const waiting = turn.entries.length > 0;
+  const asked = turn.entries.at(-1)?.number;
   return [
     row(
       button(customId('input', id, seq), '輸入', ButtonStyle.Primary),
@@ -115,8 +119,8 @@ export function turnRows(id: string, game: GuessGame, turn: Turn): Row[] {
       button(customId('forfeit', id, seq), '棄權', ButtonStyle.Danger),
     ),
     row(
-      button(customId('yes', id, seq), '是', ButtonStyle.Success, !waiting),
-      button(customId('no', id, seq), '不是', ButtonStyle.Danger, !waiting),
+      button(customId('yes', id, seq, asked), '是', ButtonStyle.Success, !asked),
+      button(customId('no', id, seq, asked), '不是', ButtonStyle.Danger, !asked),
       button(customId('show', id, seq), '看答案'),
       button(customId('leave', id, seq), '退出遊戲'),
     ),
