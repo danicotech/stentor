@@ -581,6 +581,7 @@ export class GuessCommands {
     this.#rooms.delete(room.channel.id);
     room.game.stage = 'over';
     room.closed = true;
+    this.#log.info('猜人名提前收場', { channel_id: room.channel.id, reason });
     this.#clearSecrets(room);
     await this.#settled(room);
     await room.panel

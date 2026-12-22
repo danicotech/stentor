@@ -197,7 +197,7 @@ describe('一場遊戲', () => {
     assert.equal(game.outcome?.reason, 'idle');
   });
 
-  test('PASS:換題、時間與次數重算、整場額度會用完', () => {
+  test('PASS:換題、倒數接著算、整場額度會用完', () => {
     const game = started({ passes: 1, limit: { kind: 'time', seconds: 60 } });
     const first = turnOf(game).seq;
     game.submit('a', first, '他是男生嗎？', 10_000);
@@ -206,12 +206,34 @@ describe('一場遊戲', () => {
     const turn = turnOf(game);
     assert.deepEqual(
       [turn.playerId, turn.person.name, turn.entries.length, turn.dueAt],
-      ['a', '新題', 0, 80_000],
+      ['a', '新題', 0, 60_000],
     );
     assert.equal(game.pass('a', turn.seq, person('y'), 21_000), null, '用完了');
     assert.equal(game.submit('a', first, '貝吉塔', 21_000), 'closed', '舊題的輸入框不能用');
     assert.equal(game.submit('a', turn.seq, '新題', 22_000), 'correct');
-    assert.equal(game.outcome?.points, 3, 'PASS 不扣分');
+    assert.deepEqual(
+      [game.outcome?.points, game.outcome?.elapsedMs],
+      [2, 22_000],
+      '得分照這一輪總共用掉的時間',
+    );
+  });
+
+  test('PASS:連續換題也不會多出時間;時間到了就不能換', () => {
+    const game = started({ passes: 3, limit: { kind: 'time', seconds: 60 } });
+    game.pass('a', turnOf(game).seq, person('x'), 30_000);
+    game.pass('a', turnOf(game).seq, person('y'), 59_000);
+    assert.equal(turnOf(game).dueAt, 60_000);
+    assert.equal(game.pass('a', turnOf(game).seq, person('z'), 60_000), null);
+    assert.equal(game.player('a')?.passesLeft, 1, '沒換成就不扣額度');
+    assert.equal(game.expire(60_000), true);
+    assert.equal(game.outcome?.reason, 'time');
+  });
+
+  test('PASS:次數模式換題後次數重新算', () => {
+    const game = started({ passes: 1, limit: { kind: 'tries', count: 5 } });
+    game.submit('a', turnOf(game).seq, '錯', 1000);
+    game.pass('a', turnOf(game).seq, person('新題'), 50_000);
+    assert.deepEqual([turnOf(game).entries.length, turnOf(game).dueAt], [0, 50_000 + IDLE_SKIP_MS]);
   });
 
   test('PASS 設 0 就不能用;每個人各自有額度', () => {

@@ -215,14 +215,22 @@ export class GuessGame {
     return turn?.playerId === id && (this.player(id)?.passesLeft ?? 0) > 0;
   }
 
-  /** 換一題,時間與次數重新算。回傳被跳過的人物;null = 不能用。 */
+  /**
+   * 換一題。回傳被跳過的人物;null = 不能用。
+   *
+   * 倒數模式的時間接著算,不然 PASS 等於多買一輪時間;得分也照這一輪總共用掉的時間。
+   * 次數模式沒有倒數,換題後次數重新算。
+   */
   pass(id: string, seq: number, person: Person, now: number): Person | null {
     if (!this.canPass(id, seq)) return null;
-    const skipped = (this.turn as Turn).person;
+    const old = this.turn as Turn;
+    const timed = this.settings.limit.kind === 'time';
+    // 等新圖的時候時間可能剛好到了,計時器馬上會公布,不能再換。
+    if (timed && now >= old.dueAt) return null;
     (this.player(id) as Player).passesLeft -= 1;
     this.#silent = 0;
-    this.#open(person, now);
-    return skipped;
+    this.#open(person, timed ? old.startedAt : now);
+    return old.person;
   }
 
   forfeit(id: string, seq: number, now: number): boolean {
@@ -279,7 +287,7 @@ export class GuessGame {
     }
   }
 
-  #open(person: Person, now: number): void {
+  #open(person: Person, startedAt: number): void {
     const { limit } = this.settings;
     this.#seq += 1;
     this.outcome = null;
@@ -288,9 +296,9 @@ export class GuessGame {
       seq: this.#seq,
       playerId: (this.players[this.#seat] as Player).id,
       person,
-      startedAt: now,
+      startedAt,
       entries: [],
-      dueAt: now + (limit.kind === 'time' ? limit.seconds * 1000 : IDLE_SKIP_MS),
+      dueAt: startedAt + (limit.kind === 'time' ? limit.seconds * 1000 : IDLE_SKIP_MS),
     };
   }
 
