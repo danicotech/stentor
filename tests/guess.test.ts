@@ -134,6 +134,17 @@ describe('比對答案', () => {
     [person('真人'), '真人', true],
     [person('武藤遊戲', { aliases: ['遊戲'] }), '他是遊戲角色嗎', false],
     [person('義呆利英國', { aliases: ['英國'] }), '他是英國人嗎', false],
+    [person('孫悟空', { work: '七龍珠' }), '是七龍珠的孫悟空嗎', true],
+    [person('孫悟空', { work: '七龍珠' }), '孫悟空（七龍珠）', true],
+    [person('孫悟空', { work: '七龍珠' }), '所以會是孫悟空？', true],
+    [person('孫悟空', { work: '七龍珠' }), '是七龍珠的角色嗎', false],
+    [person('皮卡丘', { work: '寶可夢 第1代・電' }), '寶可夢皮卡丘', true],
+    [person('真人', { work: '咒術迴戰' }), '咒術迴戰的真人', true],
+    [person('館長'), '他是館長嗎', true],
+    [person('野比大雄', { aliases: ['大雄'] }), '大雄？', true],
+    [person('草東沒有派對'), '他是草東沒有派對嗎', true],
+    [person('IU'), '他是IU嗎', true],
+    [person('迪亞波羅', { aliases: ['BOSS'] }), '他是BOSS嗎', false],
   ] as const) {
     test(`${who.name} ← 「${text}」${expected ? '算對' : '不算'}`, () => {
       assert.equal(isCorrect(who, text), expected);

@@ -267,9 +267,9 @@ export class GuessCommands {
     if (action === 'join') {
       const result = game.join(profileOf(member));
       if (result === 'ok') {
-        await interaction.deferUpdate();
-        this.#touch(room, interaction);
+        const acked = this.#acked(interaction.deferUpdate());
         this.#refresh(room);
+        if (await acked) this.#touch(room, interaction);
         return;
       }
       await whisper(
@@ -291,8 +291,9 @@ export class GuessCommands {
         await whisper(interaction, '只有房主或管理員可以結束這場。');
         return;
       }
-      await interaction.update({ content: '已結束這場。', components: [] });
+      const acked = this.#acked(interaction.update({ content: '已結束這場。', components: [] }));
       await this.#abandon(room, '這場猜人名被提前結束了。');
+      await acked;
       return;
     }
 
@@ -488,7 +489,7 @@ export class GuessCommands {
     } catch (err) {
       this.#stopTimers(room);
       room.closed = true;
-      this.#rooms.delete(channel.id);
+      this.#release(room);
       throw err;
     }
     this.#refresh(room);
@@ -596,7 +597,9 @@ export class GuessCommands {
   async #finish(room: Room): Promise<void> {
     this.#stopTimers(room);
     await this.#retirePanel(room);
-    this.#rooms.delete(room.channel.id);
+    // 等畫面的時候可能已經被提前結束。
+    if (room.closed) return;
+    this.#release(room);
     this.#refresh(room);
     this.#log.info('猜人名結束', { channel_id: room.channel.id });
   }
@@ -618,10 +621,15 @@ export class GuessCommands {
     else this.#refresh(room);
   }
 
+  /** 讓出頻道。頻道可能已經換成別人開的新場,那就不能動。 */
+  #release(room: Room): void {
+    if (this.#rooms.get(room.channel.id) === room) this.#rooms.delete(room.channel.id);
+  }
+
   /** 不經過排名直接收場。 */
   async #abandon(room: Room, reason: string): Promise<void> {
     this.#stopTimers(room);
-    this.#rooms.delete(room.channel.id);
+    this.#release(room);
     room.game.stage = 'over';
     room.closed = true;
     this.#log.info('猜人名提前收場', { channel_id: room.channel.id, reason });
@@ -893,6 +901,8 @@ export class GuessCommands {
     room.moving = true;
     await this.#settled(room);
     room.moving = false;
+    // 已經收場的話,這則訊息要留給收場說明用。
+    if (room.closed) return;
     const old = room.panel;
     room.panel = null;
     if (!old) return;

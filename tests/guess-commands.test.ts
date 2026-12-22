@@ -455,6 +455,58 @@ describe('Discord 出錯或很慢時,整場不會卡住', () => {
     w.commands.destroyAll();
   });
 
+  test('按加入時互動回應失敗:人數與「開始」照樣更新', async () => {
+    const w = new World();
+    await w.slash('甲');
+    w.fail.add('deferUpdate');
+    await w.press('乙', 'join');
+    w.fail.clear();
+    await w.press('甲', 'start');
+    await w.until('開始', () => /<@甲> 輪到你猜/.test(w.panel?.content ?? ''));
+    w.commands.destroyAll();
+  });
+
+  test('排名等畫面時被提前結束:不會移除別人剛開的新場', async () => {
+    const w = await playing('乙', '丙');
+    await w.press('乙', 'leave');
+    await w.pressId('乙', w.confirmId('乙'));
+    await w.press('甲', 'forfeit');
+    await w.pressId('甲', w.confirmId('甲'));
+    const next = w.idOf('next');
+    const end = next.replace('next', 'end');
+    await w.press('丙', 'leave');
+    const leave = w.confirmId('丙');
+    w.editDelay = 900;
+    await Promise.all([
+      w.pressId('丙', leave),
+      sleep(40).then(() => w.pressId('甲', next)),
+      sleep(80).then(() => w.pressId('甲', end)),
+      sleep(120).then(() => w.slash('丁')),
+    ]);
+    w.editDelay = 0;
+    await w.until('新場', () => JSON.stringify(w.panel).includes('guess:join:'));
+    await w.press('戊', 'join');
+    assert.notEqual(w.lastWhisper('戊'), '這場已經結束了。');
+    await w.press('丁', 'start');
+    await w.until('開始', () => /<@丁> 輪到你猜/.test(w.panel?.content ?? ''));
+    w.commands.destroyAll();
+  });
+
+  test('PASS 換訊息的空窗結束整場:頻道看得到收場說明', async () => {
+    const w = await playing('乙');
+    w.editDelay = 600;
+    await w.say('乙', '是');
+    const pass = w.idOf('pass');
+    const end = pass.replace(/guess:pass:([^:]+):.*/, 'guess:end:$1:0');
+    await w.type('甲', '他是男生嗎？');
+    await w.say('乙', '是');
+    await Promise.all([w.pressId('甲', pass), sleep(60).then(() => w.pressId('甲', end))]);
+    await w.until('收場說明', () => /提前結束/.test(w.panel?.content ?? ''));
+    await sleep(700);
+    assert.match(w.panel?.content ?? '', /提前結束/);
+    w.commands.destroyAll();
+  });
+
   test('重按「看答案」只留一則,換題後不會看到舊的', async () => {
     const w = await playing('乙');
     await w.press('乙', 'show');

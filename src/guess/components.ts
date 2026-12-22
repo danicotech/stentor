@@ -285,7 +285,7 @@ export function answerModal(id: string, seq: number): APIModalInteractionRespons
             custom_id: ANSWER_FIELD,
             label: '發問，或直接輸入你猜的名字',
             style: TextInputStyle.Short,
-            placeholder: '他是男生嗎？／孫悟空',
+            placeholder: '他是男生嗎？（猜名字只打名字最準）',
             required: true,
             max_length: 60,
           },
