@@ -25,6 +25,7 @@ import {
   TIME_CHOICES,
   TRY_CHOICES,
   type GuessGame,
+  categoryLabel,
   type Limit,
   type Settings,
   type Turn,
@@ -57,6 +58,7 @@ export const ACTIONS = [
   'rounds',
   'input',
   'show',
+  'kinds',
   'pass',
   'forfeit',
   'forfeit-yes',
@@ -132,6 +134,7 @@ export function turnRows(id: string, game: GuessGame, turn: Turn): Row[] {
         passes === 0,
       ),
       button(customId('forfeit', id, seq), '棄權', ButtonStyle.Danger),
+      button(customId('kinds', id, seq), '看類型'),
     ),
     row(
       button(customId('yes', id, seq, asked), '是', ButtonStyle.Success, !asked),
@@ -288,6 +291,16 @@ export function settingsNote(people: readonly Person[], settings: Settings): str
   return absent.length === 0
     ? count
     : `${count}\n這個深度沒有題目的分類：${absent.map((g) => GROUP_LABEL[g]).join('、')}`;
+}
+
+/** 「看類型」:這場可能出哪些分類。只列範圍,不說這題是哪一類,所以猜的人也能看。 */
+export function kindsNote(people: readonly Person[], settings: Settings): string {
+  const found = new Set(questionsFor(people, settings).map((p) => p.group));
+  const kinds = groupsOf(settings).filter((g) => found.has(g));
+  return [
+    `這場的題目是「${categoryLabel(settings)}」，深度 ${settings.depth}，會從這些類型抽：`,
+    ...kinds.map((g) => `- ${GROUP_LABEL[g]}`),
+  ].join('\n');
 }
 
 /** 抽不到題時跟房主說什麼。太淺的話直接說要調到幾。 */

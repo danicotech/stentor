@@ -321,6 +321,11 @@ describe('猜人名的一場', () => {
 
     await w.press('甲', 'show');
     assert.match(w.lastWhisper('甲') ?? '', /不能看答案/);
+    // 猜的人也能看會出哪些類型,只有自己看得到,而且裡面沒有答案。
+    await w.press('甲', 'kinds');
+    assert.match(w.lastWhisper('甲') ?? '', /會從這些類型抽：\n- /);
+    assert.ok(!w.lastWhisper('甲')?.includes(answer));
+    assert.equal(w.private.at(-1)?.body.flags, MessageFlags.Ephemeral);
     await w.press('路人', 'show');
     assert.match(w.lastWhisper('路人') ?? '', /你不在這一場/);
     w.commands.destroyAll();

@@ -23,6 +23,7 @@ import {
 import {
   applySetting,
   customId,
+  kindsNote,
   parseId,
   nothingToDraw,
   settingsNote,
@@ -206,6 +207,22 @@ describe('題庫', () => {
     assert.match(settingsNote(people, at({ pack: 'pal' })), /把深度調到 4 以上/);
     assert.match(nothingToDraw(people, at({ pack: 'pal' })), /把深度調到 4 以上/);
     assert.match(nothingToDraw(people, at({ pack: 'food' })), /換一個題目/);
+  });
+
+  test('看類型:列出這場會抽到的分類,這個深度沒有題目的不列', () => {
+    const people = [
+      person('魯夫'),
+      person('拉麵', { group: 'food', depth: 2 }),
+      person('棉悠悠', { group: 'pal', depth: 4 }),
+    ];
+    assert.equal(
+      kindsNote(people, { ...DEFAULT_SETTINGS, pack: 'all', depth: 2 }),
+      '這場的題目是「大混合」，深度 2，會從這些類型抽：\n- 動漫人物\n- 食物',
+    );
+    assert.match(
+      kindsNote(people, { ...DEFAULT_SETTINGS, pack: 'fictional', depth: 5 }),
+      /「非人類」.*\n- 動漫人物\n- 帕魯\n- 食物$/,
+    );
   });
 
   test('只抽選到的分類;抽完重新洗牌;沒有人回 null', () => {

@@ -47,6 +47,7 @@ import {
   overRows,
   parseId,
   revealRows,
+  kindsNote,
   nothingToDraw,
   settingsPanel,
   turnRows,
@@ -386,6 +387,10 @@ export class GuessCommands {
 
       case 'show':
         await this.#show(room, interaction);
+        return;
+
+      case 'kinds':
+        await whisper(interaction, kindsNote(room.people, game.settings));
         return;
 
       case 'pass':
