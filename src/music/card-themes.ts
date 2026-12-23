@@ -4,7 +4,7 @@
 //   pinkmoon   粉月流星:粉紫天空、淡黃滿月、流星拖尾、粉色雲、金色星星
 //
 // 版面與其他樣板一致:封面在左、文字在右,差別只在天空怎麼畫。
-// 三款共用的元素(月亮、雲、閃光、流星)寫成小函式,調色各自帶。
+// 三款共用的元素(月亮、雲、閃光、流星)寫成小函式,調色各自帶;猜人名的卡片(guess/looks.ts)也用它們。
 
 import type { Image } from '@napi-rs/canvas';
 
@@ -32,7 +32,7 @@ const H = CARD_HEIGHT;
 // ── 共用元素 ───────────────────────────────────────────────────────────
 
 /** 四角閃光(參考圖裡那種十字形的星星)。 */
-function drawSparkle(ctx: Ctx, x: number, y: number, size: number, color: string): void {
+export function drawSparkle(ctx: Ctx, x: number, y: number, size: number, color: string): void {
   ctx.save();
   ctx.translate(x, y);
   ctx.fillStyle = color;
@@ -50,7 +50,7 @@ function drawSparkle(ctx: Ctx, x: number, y: number, size: number, color: string
   ctx.restore();
 }
 
-function drawSparkles(
+export function drawSparkles(
   ctx: Ctx,
   seed: string,
   count: number,
@@ -66,7 +66,7 @@ function drawSparkles(
 }
 
 /** 新月:亮圓減去一個偏移的暗圓,外面加一圈月暈。 */
-function drawCrescent(
+export function drawCrescent(
   ctx: Ctx,
   cx: number,
   cy: number,
@@ -99,7 +99,7 @@ function drawCrescent(
 }
 
 /** 滿月:帶一點表面陰影與大月暈。 */
-function drawFullMoon(
+export function drawFullMoon(
   ctx: Ctx,
   cx: number,
   cy: number,
@@ -135,7 +135,7 @@ function drawFullMoon(
 }
 
 /** 蓬鬆的雲:一團重疊的圓,上緣亮、下緣暗。 */
-function drawCloud(
+export function drawCloud(
   ctx: Ctx,
   x: number,
   y: number,
@@ -175,7 +175,7 @@ function drawCloud(
 }
 
 /** 流星:一道由亮到透明的拖尾,頭上一顆閃光。 */
-function drawShootingStar(
+export function drawShootingStar(
   ctx: Ctx,
   x: number,
   y: number,
@@ -223,11 +223,16 @@ function drawBokeh(ctx: Ctx, seed: string, count: number, color: string): void {
   ctx.restore();
 }
 
-function skyGradient(ctx: Ctx, stops: ReadonlyArray<readonly [number, string]>): void {
-  const g = ctx.createLinearGradient(0, 0, 0, H);
+export function skyGradient(
+  ctx: Ctx,
+  stops: ReadonlyArray<readonly [number, string]>,
+  w = W,
+  h = H,
+): void {
+  const g = ctx.createLinearGradient(0, 0, 0, h);
   for (const [at, color] of stops) g.addColorStop(at, color);
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(0, 0, w, h);
 }
 
 /** 封面 + 右側文字,三款共用的版面。 */

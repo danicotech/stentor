@@ -25,6 +25,8 @@ import {
   drawCoverArt,
   drawCoverRounded,
   drawLabel,
+  drawPaper,
+  drawPhotoPaper,
   drawPills,
   drawProgress,
   drawRequester,
@@ -38,6 +40,7 @@ import {
   LOOP_TEXT,
   PALETTE,
   rgba,
+  rotateAbout,
   roundRect,
   stateLabel,
   wrapLines,
@@ -288,26 +291,7 @@ function drawTicket(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Ima
   const tear = 892;
   const accent = input.paused ? PALETTE.plum500 : PALETTE.amber;
 
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.5)';
-  ctx.shadowBlur = 30;
-  ctx.shadowOffsetY = 8;
-  roundRect(ctx, x0, y0, tw, th, 22);
-  ctx.fillStyle = PALETTE.plum050;
-  ctx.fill();
-  ctx.restore();
-  ctx.save();
-  roundRect(ctx, x0, y0, tw, th, 22);
-  ctx.clip();
-  ctx.strokeStyle = 'rgba(23,16,31,0.025)';
-  ctx.lineWidth = 1;
-  for (let x = -H; x < W + H; x += 14) {
-    ctx.beginPath();
-    ctx.moveTo(x, y0);
-    ctx.lineTo(x + H, y0 + th);
-    ctx.stroke();
-  }
-  ctx.restore();
+  drawPaper(ctx, x0, y0, tw, th, 22, PALETTE.plum050);
 
   ctx.fillStyle = PALETTE.plum900;
   ctx.beginPath();
@@ -596,29 +580,34 @@ function neonText(ctx: Ctx, text: string, x: number, y: number, color: string, f
   ctx.restore();
 }
 
-function drawNeon(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Image | null): void {
-  const primary = input.paused ? '#8A8AA8' : PALETTE.aqua;
-  const secondary = input.paused ? '#6E6E8C' : PALETTE.pink;
+/** 黑底、地板的透視格線與一條發亮的地平線。猜人名的霓虹款也用它。 */
+export function drawNeonFloor(
+  ctx: Ctx,
+  w: number,
+  h: number,
+  horizon: number,
+  primary: string,
+  secondary: string,
+): void {
   ctx.fillStyle = '#06060F';
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(0, 0, w, h);
 
   // 地板的透視格線
   ctx.save();
   ctx.strokeStyle = rgba(primary, 0.16);
   ctx.lineWidth = 1;
-  const horizon = 250;
   for (let i = 0; i <= 24; i += 1) {
-    const x = (i / 24) * W;
+    const x = (i / 24) * w;
     ctx.beginPath();
-    ctx.moveTo(W / 2 + (x - W / 2) * 0.18, horizon);
-    ctx.lineTo(x * 1.6 - W * 0.3, H);
+    ctx.moveTo(w / 2 + (x - w / 2) * 0.18, horizon);
+    ctx.lineTo(x * 1.6 - w * 0.3, h);
     ctx.stroke();
   }
   for (let i = 1; i <= 7; i += 1) {
-    const y = horizon + ((i * i) / 49) * (H - horizon);
+    const y = horizon + ((i * i) / 49) * (h - horizon);
     ctx.beginPath();
     ctx.moveTo(0, y);
-    ctx.lineTo(W, y);
+    ctx.lineTo(w, y);
     ctx.stroke();
   }
   ctx.restore();
@@ -627,8 +616,14 @@ function drawNeon(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Image
   ctx.shadowColor = secondary;
   ctx.shadowBlur = 20;
   ctx.fillStyle = secondary;
-  ctx.fillRect(0, horizon - 1, W, 2);
+  ctx.fillRect(0, horizon - 1, w, 2);
   ctx.restore();
+}
+
+function drawNeon(ctx: Ctx, input: CardInput, cover: Image | null, avatar: Image | null): void {
+  const primary = input.paused ? '#8A8AA8' : PALETTE.aqua;
+  const secondary = input.paused ? '#6E6E8C' : PALETTE.pink;
+  drawNeonFloor(ctx, W, H, 250, primary, secondary);
 
   drawCoverArt(ctx, cover, { x: 64, y: 60, size: 300 }, primary, input.track.id);
 
@@ -675,16 +670,8 @@ function drawPolaroid(ctx: Ctx, input: CardInput, cover: Image | null, avatar: I
   const pw = 330;
   const ph = 372;
   ctx.save();
-  ctx.translate(px + pw / 2, py + ph / 2);
-  ctx.rotate(-0.06);
-  ctx.translate(-(px + pw / 2), -(py + ph / 2));
-  ctx.shadowColor = 'rgba(0,0,0,0.55)';
-  ctx.shadowBlur = 34;
-  ctx.shadowOffsetY = 12;
-  ctx.fillStyle = '#FBF8F2';
-  ctx.fillRect(px, py, pw, ph);
-  ctx.shadowBlur = 0;
-  ctx.shadowOffsetY = 0;
+  rotateAbout(ctx, px + pw / 2, py + ph / 2, -0.06);
+  drawPhotoPaper(ctx, px, py, pw, ph, '#FBF8F2');
   const inner = 20;
   const side = pw - inner * 2;
   ctx.save();

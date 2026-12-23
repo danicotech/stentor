@@ -74,6 +74,64 @@ export function roundRect(ctx: Ctx, x: number, y: number, w: number, h: number, 
   ctx.closePath();
 }
 
+/** 有投影的圓角紙卡,上面一層很淡的斜紋。 */
+export function drawPaper(
+  ctx: Ctx,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  fill: string,
+): void {
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 30;
+  ctx.shadowOffsetY = 8;
+  roundRect(ctx, x, y, w, h, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  roundRect(ctx, x, y, w, h, r);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(23,16,31,0.025)';
+  ctx.lineWidth = 1;
+  const slant = h + 48;
+  for (let at = Math.floor((x - slant) / 14) * 14; at < x + w; at += 14) {
+    ctx.beginPath();
+    ctx.moveTo(at, y);
+    ctx.lineTo(at + slant, y + h);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** 有投影的方角相紙。 */
+export function drawPhotoPaper(
+  ctx: Ctx,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fill: string,
+): void {
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = fill;
+  ctx.fillRect(x, y, w, h);
+  ctx.restore();
+}
+
+/** 接下來畫的東西都繞著這一點轉。呼叫端自己 save / restore。 */
+export function rotateAbout(ctx: Ctx, cx: number, cy: number, angle: number): void {
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  ctx.translate(-cx, -cy);
+}
+
 /** 等同 CSS object-fit: cover。 */
 export function drawCover(ctx: Ctx, img: Image, x: number, y: number, w: number, h: number): void {
   const scale = Math.max(w / img.width, h / img.height);
