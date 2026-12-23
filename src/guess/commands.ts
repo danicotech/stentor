@@ -27,7 +27,16 @@ import {
 } from 'discord.js';
 
 import type { Logger } from '../shared/log.ts';
-import { loadArt, lobbyCard, resultCard, revealCard, secretCard, turnCard } from './cards.ts';
+import {
+  closedCard,
+  loadArt,
+  lobbyCard,
+  resultCard,
+  revealCard,
+  secretCard,
+  turnCard,
+  type ClosedWhy,
+} from './cards.ts';
 import {
   ANSWER_FIELD,
   answerModal,
@@ -54,6 +63,7 @@ import {
   type Settings,
   type Turn,
 } from './game.ts';
+import { lookFor, type LookId } from './looks.ts';
 import { Deck, personLabel, PoolFile, type Person } from './pool.ts';
 
 export const GUESS_COMMAND: RESTPostAPIApplicationCommandsJSONBody = {
@@ -93,6 +103,7 @@ interface Question {
 interface Reveal {
   readonly outcome: Outcome;
   readonly art: Question['art'];
+  readonly look: LookId;
 }
 
 interface Room {
@@ -100,6 +111,8 @@ interface Room {
   readonly channel: GuildTextBasedChannel;
   readonly game: GuessGame;
   readonly seats: Map<string, Seat>;
+  /** 第幾個畫面:等人是 0,每換一題加一,排名再加一。決定用哪一款樣式。 */
+  step: number;
   deck: Deck | null;
   question: Question | null;
   /** 下一題先抓好圖,換題才不用等。 */
@@ -302,7 +315,7 @@ export class GuessCommands {
         return;
       }
       const acked = this.#acked(interaction.update({ content: '已結束這場。', components: [] }));
-      await this.#abandon(room, '這場猜人名被提前結束了。');
+      await this.#abandon(room, 'stopped', '這場猜人名被提前結束了。');
       await acked;
       return;
     }
@@ -469,6 +482,7 @@ export class GuessCommands {
       channel,
       game: new GuessGame(profileOf(member), this.#remembered.get(channel.id) ?? DEFAULT_SETTINGS),
       seats: new Map(),
+      step: 0,
       deck: null,
       question: null,
       upcoming: null,
@@ -489,7 +503,9 @@ export class GuessCommands {
     };
     // 先佔住頻道再等任何東西,兩個人同時開才不會變成兩場。
     this.#rooms.set(channel.id, room);
-    room.timer = this.#later(LOBBY_MS, () => this.#abandon(room, '太久沒有開始，這場先收掉了。'));
+    room.timer = this.#later(LOBBY_MS, () =>
+      this.#abandon(room, 'expired', '太久沒有開始，這場先收掉了。'),
+    );
     this.#touch(room, interaction);
     try {
       if (interaction.isButton()) {
@@ -586,9 +602,10 @@ export class GuessCommands {
     // 新題的狀態與計時全部先換好,才去等 Discord。等待的時候這題可能已經到期、
     // 有人退出或整場被結束,那邊排好的計時器不能再被這裡蓋掉。
     this.#clearSecrets(room);
-    const oldArt = room.question?.art ?? null;
+    const old = { art: room.question?.art ?? null, look: lookOf(room) };
+    room.step += 1;
     room.question = question;
-    room.secret = secretCard(room.game, turn, question.art);
+    room.secret = secretCard(room.game, turn, question.art, lookOf(room));
     // 先掛一個處理器:沒有人按「看答案」之前畫圖就失敗的話,不該變成 unhandled rejection。
     room.secret.catch((err: unknown) => this.#log.warn('答案卡畫不出來', { error: String(err) }));
     room.upcoming = this.#prepare(room);
@@ -599,7 +616,7 @@ export class GuessCommands {
     void this.#deliver(room, turn).catch((err: unknown) =>
       this.#log.warn('答案推送失敗', { error: String(err) }),
     );
-    await this.#retirePanel(room, skipped && { outcome: skipped, art: oldArt });
+    await this.#retirePanel(room, skipped && { outcome: skipped, ...old });
     this.#refresh(room);
   }
 
@@ -617,6 +634,7 @@ export class GuessCommands {
     // 等畫面的時候可能已經被提前結束。
     if (room.closed) return;
     this.#release(room);
+    room.step += 1;
     this.#refresh(room);
     this.#log.info('猜人名結束', { channel_id: room.channel.id });
   }
@@ -631,7 +649,7 @@ export class GuessCommands {
     room.seats.delete(id);
     room.missing.delete(id);
     if (game.stage === 'over') {
-      await this.#abandon(room, '大家都離開了，這場先收掉了。');
+      await this.#abandon(room, 'deserted', '大家都離開了，這場先收掉了。');
       return;
     }
     if (wasAsking && game.stage === 'reveal') this.#revealed(room);
@@ -644,7 +662,7 @@ export class GuessCommands {
   }
 
   /** 不經過排名直接收場。 */
-  async #abandon(room: Room, reason: string): Promise<void> {
+  async #abandon(room: Room, why: ClosedWhy, reason: string): Promise<void> {
     this.#stopTimers(room);
     this.#release(room);
     room.game.stage = 'over';
@@ -652,12 +670,21 @@ export class GuessCommands {
     this.#log.info('猜人名提前收場', { channel_id: room.channel.id, reason });
     this.#clearSecrets(room);
     await this.#settled(room);
-    // 換題的空窗沒有「目前的畫面」,另外貼一則,不然頻道裡的人不知道已經收場。
-    await (
-      room.panel
-        ? room.panel.edit({ content: reason, components: [], attachments: [] })
-        : room.channel.send({ content: reason })
-    ).catch(() => undefined);
+    // 先換文字、拿掉按鈕,再補圖:畫圖或上傳失敗時,頻道裡的人至少知道已經收場。
+    // 換題的空窗沒有「目前的畫面」,或畫面被人刪了,就另外貼一則。
+    const body = { content: reason, components: [] };
+    const old = room.panel;
+    const edited = await old?.edit({ ...body, attachments: [] }).then(
+      () => true,
+      () => false,
+    );
+    try {
+      const notice = old && edited ? old : await room.channel.send(body);
+      const card = await closedCard(room.game, why, lookOf(room));
+      await notice.edit({ files: [new AttachmentBuilder(card, { name: CARD_NAME })] });
+    } catch (err) {
+      this.#log.warn('收場畫面貼不出來', { error: String(err) });
+    }
   }
 
   // ── 計時 ─────────────────────────────────────────────────────────────
@@ -883,8 +910,9 @@ export class GuessCommands {
 
   async #view(room: Room): Promise<{ content: string; card: Buffer; rows: Row[] } | null> {
     const { game } = room;
+    const look = lookOf(room);
     if (game.stage === 'lobby') {
-      return { content: '', card: await lobbyCard(game), rows: lobbyRows(room.id, game) };
+      return { content: '', card: await lobbyCard(game, look), rows: lobbyRows(room.id, game) };
     }
     if (game.stage === 'asking' && game.turn) {
       const { turn } = game;
@@ -898,7 +926,7 @@ export class GuessCommands {
       }
       return {
         content: lines.join('\n'),
-        card: await turnCard(game, turn, this.#now()),
+        card: await turnCard(game, turn, this.#now(), look),
         rows: turnRows(room.id, game, turn),
       };
     }
@@ -906,12 +934,12 @@ export class GuessCommands {
       const { outcome } = game;
       return {
         content: `答案是 **${personLabel(outcome.person)}**`,
-        card: await revealCard(game, outcome, room.question?.art ?? null),
+        card: await revealCard(game, outcome, room.question?.art ?? null, look),
         rows: revealRows(room.id, game.upcoming() === null),
       };
     }
     if (game.stage === 'over') {
-      return { content: '', card: await resultCard(game), rows: overRows(room.id) };
+      return { content: '', card: await resultCard(game, look), rows: overRows(room.id) };
     }
     return null;
   }
@@ -946,12 +974,16 @@ export class GuessCommands {
   }
 
   /** 答案卡要緊接在新題目上面:原本的訊息被聊天蓋過、被刪掉或改不動就重貼。 */
-  async #showPassed(room: Room, old: Message | null, { outcome, art }: Reveal): Promise<void> {
+  async #showPassed(
+    room: Room,
+    old: Message | null,
+    { outcome, art, look }: Reveal,
+  ): Promise<void> {
     const body = {
       content: `<@${outcome.playerId}> 用了 PASS，答案是 **${personLabel(outcome.person)}**`,
       components: [],
       files: [
-        new AttachmentBuilder(await revealCard(room.game, outcome, art), { name: CARD_NAME }),
+        new AttachmentBuilder(await revealCard(room.game, outcome, art, look), { name: CARD_NAME }),
       ],
       allowedMentions: { parse: [] },
     };
@@ -972,6 +1004,8 @@ export class GuessCommands {
     return room?.id === parsed.game ? room : null;
   }
 }
+
+const lookOf = (room: Room): LookId => lookFor(room.id, room.step);
 
 function profileOf(member: GuildMember): Profile {
   return {

@@ -9,7 +9,16 @@ import { describe, test } from 'node:test';
 import { createCanvas } from '@napi-rs/canvas';
 
 import { isCorrect } from '../src/guess/answer.ts';
-import { isWhole, loadArt, turnCard } from '../src/guess/cards.ts';
+import {
+  closedCard,
+  isWhole,
+  loadArt,
+  lobbyCard,
+  resultCard,
+  revealCard,
+  secretCard,
+  turnCard,
+} from '../src/guess/cards.ts';
 import {
   applySetting,
   customId,
@@ -30,7 +39,9 @@ import {
   verdictOf,
   type Settings,
   type Turn,
+  type EndReason,
 } from '../src/guess/game.ts';
+import { LOOK_IDS, lookFor, type LookId } from '../src/guess/looks.ts';
 import { Deck, GROUP_IDS, parseCsv, PoolFile, toPeople, type Person } from '../src/guess/pool.ts';
 
 const person = (name: string, extra: Partial<Person> = {}): Person => ({
@@ -120,14 +131,77 @@ describe('題庫', () => {
     assert.equal(label({ pack: 'custom', groups: ['gaming'] }), '電玩器材');
   });
 
+  test('樣式:同一題重畫不變、下一題一定換、每一款都輪得到', () => {
+    for (const id of ['a1', 'b2', 'zz9']) {
+      const looks = LOOK_IDS.map((_, step) => lookFor(id, step));
+      assert.deepEqual(
+        looks,
+        LOOK_IDS.map((_, step) => lookFor(id, step)),
+      );
+      assert.equal(new Set(looks).size, LOOK_IDS.length);
+      assert.equal(lookFor(id, LOOK_IDS.length), looks[0]);
+    }
+  });
+
+  test('每種情境至少五種樣式,彼此都不一樣', async () => {
+    assert.ok(LOOK_IDS.length >= 5);
+    const played = () => {
+      const game = new GuessGame(profile('a'));
+      game.join(profile('b'));
+      assert.ok(game.start(person('x'), 0));
+      return game;
+    };
+    const reveal = (reason: EndReason) => (look: LookId) => {
+      const outcome = { reason, playerId: 'a', person: person('x'), points: 0, tries: 1 };
+      return revealCard(played(), { ...outcome, elapsedMs: 5000 }, null, look);
+    };
+    const over = (score: number) => (look: LookId) => {
+      const game = played();
+      for (const p of game.players) p.score = score;
+      return resultCard(game, look);
+    };
+    const reasons: EndReason[] = [
+      ...(['solved', 'time', 'tries', 'idle'] as const),
+      ...(['forfeit', 'voted', 'left', 'passed'] as const),
+    ];
+    const scenes: Record<string, (look: LookId) => Promise<Buffer>> = {
+      lobby: (look) => lobbyCard(new GuessGame(profile('a')), look),
+      turn: (look) => {
+        const game = played();
+        return turnCard(game, turnOf(game), 0, look);
+      },
+      secret: (look) => {
+        const game = played();
+        return secretCard(game, turnOf(game), null, look);
+      },
+      ...Object.fromEntries(reasons.map((reason) => [reason, reveal(reason)])),
+      tie: over(2),
+      nobody: over(0),
+      stopped: (look) => closedCard(played(), 'stopped', look),
+      expired: (look) => closedCard(new GuessGame(profile('a')), 'expired', look),
+      deserted: (look) => closedCard(played(), 'deserted', look),
+    };
+    const all = new Set<string>();
+    for (const [name, draw] of Object.entries(scenes)) {
+      const cards = await Promise.all(
+        LOOK_IDS.map(async (look) => (await draw(look)).toString('hex')),
+      );
+      assert.equal(new Set(cards).size, LOOK_IDS.length, name);
+      for (const card of cards) all.add(card);
+    }
+    assert.equal(all.size, Object.keys(scenes).length * LOOK_IDS.length, '情境之間也不能一樣');
+  });
+
   test('混合題的作答畫面不會因為抽到哪一類而不同', async () => {
-    const draw = async (group: Person['group']) => {
+    const draw = async (group: Person['group'], look: LookId) => {
       const game = new GuessGame(profile('a'), { ...DEFAULT_SETTINGS, pack: 'fictional' });
       game.join(profile('b'));
       assert.ok(game.start(person('x', { group }), 0));
-      return turnCard(game, turnOf(game), 0);
+      return turnCard(game, turnOf(game), 0, look);
     };
-    assert.ok((await draw('food')).equals(await draw('pokemon')));
+    for (const look of LOOK_IDS) {
+      assert.ok((await draw('food', look)).equals(await draw('pokemon', look)), look);
+    }
   });
 
   test('缺一截或中段壞掉的圖擋在解碼之前:解碼器會讓整個程式當掉', () => {

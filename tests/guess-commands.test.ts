@@ -77,6 +77,8 @@ class World {
   /** 接下來幾次貼訊息、改訊息會失敗。 */
   failSends = 0;
   failEdits = 0;
+  /** 帶圖的都傳不上去。 */
+  failFiles = false;
 
   constructor(options: { pool?: string; revealMs?: number } = {}) {
     this.commands = new GuessCommands({
@@ -110,6 +112,7 @@ class World {
       edit: async (next: Body) => {
         if (this.editDelay > 0) await sleep(this.editDelay);
         if (this.failEdits-- > 0) throw new Error('10008');
+        if (this.failFiles && next.files) throw new Error('40005');
         record.body = { ...record.body, ...next };
       },
       delete: () => {
@@ -553,6 +556,30 @@ describe('Discord 出錯或很慢時,整場不會卡住', () => {
     w.commands.destroyAll();
   });
 
+  test('收場的圖貼不上去或畫面被刪掉,文字還是在', async () => {
+    const early = async (break_: (w: World) => void) => {
+      const w = await playing('乙');
+      await w.slash('甲');
+      const end = w.confirmId('甲');
+      break_(w);
+      await w.pressId('甲', end);
+      w.commands.destroyAll();
+      return w.panel;
+    };
+    // 帶圖的那次改訊息失敗:文字和按鈕已經先換好了。
+    const plain = await early((w) => {
+      w.failFiles = true;
+    });
+    assert.match(plain?.content ?? '', /提前結束/);
+    assert.deepEqual(plain?.components, []);
+    // 原本的訊息改不動:另外貼一則,一樣有圖。
+    const moved = await early((w) => {
+      w.failEdits = 1;
+    });
+    assert.match(moved?.content ?? '', /提前結束/);
+    assert.equal(moved?.files?.length, 1);
+  });
+
   test('PASS 換訊息的空窗結束整場:頻道看得到收場說明', async () => {
     const w = await playing('乙');
     w.editDelay = 600;
@@ -565,6 +592,7 @@ describe('Discord 出錯或很慢時,整場不會卡住', () => {
     await w.until('收場說明', () => /提前結束/.test(w.panel?.content ?? ''));
     await sleep(700);
     assert.match(w.panel?.content ?? '', /提前結束/);
+    assert.equal(w.panel?.files?.length, 1, '收場也要有圖');
     w.commands.destroyAll();
   });
 
@@ -637,6 +665,7 @@ describe('Discord 出錯或很慢時,整場不會卡住', () => {
     await w.pressId('甲', w.confirmId('甲'));
     const next = w.pressId('甲', w.idOf('next'));
     await w.slash('甲');
+    const answer = w.panel?.files;
     await w.pressId('甲', w.confirmId('甲'));
     const before = w.private.length;
     assert.match(w.panel?.content ?? '', /提前結束/);
@@ -644,6 +673,8 @@ describe('Discord 出錯或很慢時,整場不會卡住', () => {
     await sleep(200);
     slow.ms = 0;
     assert.equal(w.private.length, before, '收場之後沒有再推任何東西');
+    assert.equal(w.panel?.files?.length, 1);
+    assert.notEqual(w.panel?.files, answer, '答案卡換成收場卡');
     assert.match(w.panel?.content ?? '', /提前結束/);
     await w.slash('乙');
     assert.ok(w.idOf('join'), '頻道已經空出來');

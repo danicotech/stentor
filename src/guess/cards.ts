@@ -1,25 +1,23 @@
-// 猜人名的五張畫面:等人、作答中、秘密答案、公布、排名。
+// 猜人名的六張畫面:等人、作答中、秘密答案、公布、排名、提前收場。
 //
-// 沿用音樂卡片的星空底與畫圖工具(music/card-draw.ts),不另外發明一套風格。
+// 這裡決定畫什麼內容;長什麼樣子(配色、底圖、材質、版面走向)由 looks.ts 的樣式決定,
+// 所以每一張都吃一個 LookId,而且不寫死任何顏色。
 // 輸入是純資料,輸出是 WebP;不認識 Discord,也不知道誰能看哪一張。
 
 import { readFile } from 'node:fs/promises';
 import { crc32 } from 'node:zlib';
 
-import { createCanvas, loadImage, type Canvas, type Image } from '@napi-rs/canvas';
+import { createCanvas, GlobalFonts, loadImage, type Canvas, type Image } from '@napi-rs/canvas';
 
 import {
-  drawAurora,
   drawCircleImage,
-  drawSkyBackground,
-  drawStarfield,
   fitText,
+  FONT_BRUSH,
   FONT_MONO,
   FONT_TEXT,
   PALETTE,
   rgba,
   roundRect,
-  seededRandom,
   wrapLines,
   type Ctx,
 } from '../music/card-draw.ts';
@@ -29,6 +27,7 @@ import {
   groupsOf,
   limitLabel,
   MAX_PLAYERS,
+  MIN_PLAYERS,
   verdictOf,
   type EndReason,
   type GuessGame,
@@ -37,10 +36,20 @@ import {
   type Turn,
   type Verdict,
 } from './game.ts';
+import {
+  backdropOf,
+  drawMotif,
+  drawParty,
+  H,
+  LOOKS,
+  W,
+  type Box,
+  type Look,
+  type LookId,
+} from './looks.ts';
 import { GROUP_IDS, GROUP_LABEL, PACKS, type GroupId, type PackId } from './pool.ts';
 
-const W = 1200;
-const H = 675;
+/** 玩家頭像的外框,一人一色。 */
 const COLORS = [
   PALETTE.amber,
   PALETTE.teal,
@@ -143,29 +152,21 @@ export async function loadArt(url: string): Promise<Canvas | null> {
 
 type Art = Canvas | null;
 
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-}
-
 /**
  * 橫圖填滿;直圖與方圖整張放進 `inner`,底下墊同一張圖的模糊版。
  * 立繪裁成橫的會只剩胸口,所以不能一律填滿。
  */
-function drawArt(ctx: Ctx, art: Art, box: Box, radius: number, inner: Box = box): void {
+function drawArt(ctx: Ctx, look: Look, art: Art, box: Box, radius: number, inner: Box = box): void {
   const { x, y, w, h } = box;
   ctx.save();
   roundRect(ctx, x, y, w, h, radius);
   ctx.clip();
-  const g = ctx.createLinearGradient(x, y, x + w, y + h);
-  g.addColorStop(0, PALETTE.sky700);
-  g.addColorStop(1, PALETTE.sky500);
-  ctx.fillStyle = g;
+  ctx.fillStyle = look.deep;
   ctx.fillRect(x, y, w, h);
   if (!art) {
-    text(ctx, '？', x + w / 2, y + h / 2, h * 0.4, PALETTE.sky300, { align: 'center' });
+    text(ctx, '？', inner.x + inner.w / 2, inner.y + inner.h / 2, inner.h * 0.4, look.dim, {
+      align: 'center',
+    });
     ctx.restore();
     return;
   }
@@ -196,8 +197,10 @@ function drawArt(ctx: Ctx, art: Art, box: Box, radius: number, inner: Box = box)
 
 // ── 小元件 ───────────────────────────────────────────────────────────────
 
+type Align = 'left' | 'center' | 'right';
+
 interface TextOptions {
-  readonly align?: 'left' | 'center' | 'right';
+  readonly align?: Align;
   readonly light?: boolean;
   readonly mono?: boolean;
   readonly max?: number;
@@ -228,24 +231,16 @@ function shrinkText(
   x: number,
   y: number,
   size: number,
+  color: string,
   max: number,
-  min = 30,
+  align: Align = 'left',
 ): void {
   let current = size;
-  for (; current > min; current -= 4) {
+  for (; current > 24; current -= 4) {
     ctx.font = `bold ${current}px ${FONT_TEXT}`;
     if (ctx.measureText(value).width <= max) break;
   }
-  text(ctx, value, x, y, current, PALETTE.white, { max });
-}
-
-function panel(ctx: Ctx, x: number, y: number, w: number, h: number): void {
-  roundRect(ctx, x, y, w, h, 24);
-  ctx.fillStyle = rgba(PALETTE.sky900, 0.62);
-  ctx.fill();
-  ctx.strokeStyle = rgba(PALETTE.sky300, 0.25);
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
+  text(ctx, value, x, y, current, color, { max, align });
 }
 
 function pillWidth(ctx: Ctx, value: string, size: number): number {
@@ -277,6 +272,38 @@ function pill(
   return w;
 }
 
+/** 一整排膠囊;`x` 是左緣,置中時是中線。 */
+function pills(
+  ctx: Ctx,
+  items: readonly (readonly [string, string])[],
+  x: number,
+  y: number,
+  align: 'left' | 'center' = 'left',
+  max = 360,
+): void {
+  ctx.font = `bold 22px ${FONT_TEXT}`;
+  const labels = items.map(([label, color]) => [fitText(ctx, label, max), color] as const);
+  const total = labels.reduce((sum, [label]) => sum + pillWidth(ctx, label, 22) + 12, -12);
+  let at = align === 'center' ? x - total / 2 : x;
+  for (const [label, color] of labels) at += pill(ctx, label, at, y, color) + 12;
+}
+
+/** 面板裡的一列。 */
+function row(ctx: Ctx, look: Look, box: Box, hot = false): void {
+  roundRect(ctx, box.x, box.y, box.w, box.h, 14);
+  ctx.fillStyle = hot ? rgba(look.accent, 0.18) : look.row;
+  ctx.fill();
+}
+
+/** 面板中央一圈柔光。 */
+function glow(ctx: Ctx, color: string, cx: number, cy: number, r: number): void {
+  const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, r);
+  g.addColorStop(0, rgba(color, 0.34));
+  g.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+}
+
 type Avatars = ReadonlyMap<string, Image | null>;
 
 async function avatarsOf(players: readonly Player[]): Promise<Avatars> {
@@ -298,11 +325,11 @@ function avatar(
   cx: number,
   cy: number,
   r: number,
-  glow = false,
+  lit = false,
 ): void {
   const color = colorOf(game, player.id);
   ctx.save();
-  if (glow) {
+  if (lit) {
     ctx.shadowColor = color;
     ctx.shadowBlur = 30;
   }
@@ -325,22 +352,49 @@ function avatar(
   text(ctx, initial, cx, cy + 2, r * 0.9, color, { align: 'center' });
 }
 
-// 底圖每張都一樣,畫一次就好:極光與星空佔掉大半的繪製時間。
-let backdrop: Canvas | null = null;
-
-function begin(): { canvas: Canvas; ctx: Ctx } {
-  ensureFonts();
-  if (!backdrop) {
-    backdrop = createCanvas(W, H);
-    const bg = backdrop.getContext('2d');
-    drawSkyBackground(bg, W, H);
-    drawAurora(bg, W, H);
-    drawStarfield(bg, W, H, 'guess', 260);
+/** 一排四個、最多三排的頭像。等人與提前收場都用這個。 */
+function seats(
+  ctx: Ctx,
+  look: Look,
+  game: GuessGame,
+  avatars: Avatars,
+  x: number,
+  below: (player: Player) => string,
+  capacity: number,
+): void {
+  for (let i = 0; i < capacity; i += 1) {
+    const cx = x + 95 + (i % 4) * 147;
+    const cy = 176 + Math.floor(i / 4) * 145;
+    const player = game.players[i];
+    if (!player) {
+      ctx.save();
+      ctx.setLineDash([7, 7]);
+      ctx.strokeStyle = rgba(look.dim, 0.4);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 40, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
+    avatar(ctx, game, player, avatars, cx, cy, 44, player.id === game.hostId);
+    text(ctx, player.name, cx, cy + 64, 21, look.ink, { align: 'center', max: 136 });
+    text(ctx, below(player), cx, cy + 88, 17, look.accent, { align: 'center' });
   }
+}
+
+function begin(id: LookId): { canvas: Canvas; ctx: Ctx; look: Look } {
+  ensureFonts();
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
-  ctx.drawImage(backdrop, 0, 0);
-  return { canvas, ctx };
+  ctx.drawImage(backdropOf(id), 0, 0);
+  return { canvas, ctx, look: LOOKS[id] };
+}
+
+/** 左右兩塊並排時各自的左緣。`first` 是主要那塊的寬度。 */
+function columns(look: Look, first: number): { a: number; b: number; second: number } {
+  const second = W - 110 - first;
+  return look.flip ? { a: 70 + second, b: 40, second } : { a: 40, b: 70 + first, second };
 }
 
 const encode = (canvas: Canvas): Promise<Buffer> => canvas.encode('webp', 88);
@@ -358,14 +412,21 @@ function duration(ms: number): string {
 
 // ── 等人 ────────────────────────────────────────────────────────────────
 
-export async function lobbyCard(game: GuessGame): Promise<Buffer> {
+export async function lobbyCard(game: GuessGame, id: LookId): Promise<Buffer> {
   const avatars = await avatarsOf(game.players);
-  const { canvas, ctx } = begin();
+  const { canvas, ctx, look } = begin(id);
   const { settings } = game;
+  const { a, b } = columns(look, 460);
 
-  panel(ctx, 40, 40, 460, 595);
-  text(ctx, '猜人名', 80, 112, 68, PALETTE.white);
-  text(ctx, '一個人猜，其他人只回答是或不是', 80, 172, 22, PALETTE.sky300, { light: true });
+  look.panel(ctx, { x: a, y: 40, w: 460, h: 595 });
+  if (look.brush && GlobalFonts.has(FONT_BRUSH)) {
+    ctx.font = `84px ${FONT_BRUSH}`;
+    ctx.fillStyle = look.ink;
+    ctx.fillText('猜人名', a + 40, 136);
+  } else {
+    text(ctx, '猜人名', a + 40, 112, 68, look.ink);
+  }
+  text(ctx, '一個人猜，其他人只回答是或不是', a + 40, 172, 22, look.dim, { light: true });
 
   const rows: readonly (readonly [string, string])[] = [
     ['題目', PACKS[settings.pack].label],
@@ -375,11 +436,9 @@ export async function lobbyCard(game: GuessGame): Promise<Buffer> {
   ];
   rows.forEach(([label, value], i) => {
     const y = 232 + i * 62;
-    roundRect(ctx, 66, y - 26, 408, 52, 14);
-    ctx.fillStyle = rgba(PALETTE.sky500, 0.28);
-    ctx.fill();
-    text(ctx, label, 86, y, 22, PALETTE.sky300, { light: true });
-    text(ctx, value, 454, y, 26, PALETTE.white, { align: 'right' });
+    row(ctx, look, { x: a + 26, y: y - 26, w: 408, h: 52 });
+    text(ctx, label, a + 46, y, 22, look.dim, { light: true });
+    text(ctx, value, a + 414, y, 26, look.ink, { align: 'right' });
   });
   ctx.font = `20px ${FONT_TEXT}`;
   const chosen = groupsOf(settings);
@@ -393,35 +452,31 @@ export async function lobbyCard(game: GuessGame): Promise<Buffer> {
         ? `${chosen.length} 種分類，不含：${names(left)}`
         : names(chosen);
   wrapLines(ctx, groups, 400, 3).forEach((line, i) => {
-    text(ctx, line, 80, 494 + i * 30, 20, PALETTE.aqua, { light: true });
+    text(ctx, line, a + 40, 494 + i * 30, 20, look.info, { light: true });
   });
-  text(ctx, '越快猜中分數越高：3、2、1 分', 80, 604, 20, PALETTE.amber);
+  text(ctx, '越快猜中分數越高：3、2、1 分', a + 40, 604, 20, look.accent);
 
-  panel(ctx, 530, 40, 630, 595);
-  text(ctx, `玩家 ${game.players.length} / ${MAX_PLAYERS}`, 566, 88, 30, PALETTE.white);
-  game.players.forEach((p, i) => {
-    const cx = 625 + (i % 4) * 147;
-    const cy = 186 + Math.floor(i / 4) * 150;
-    avatar(ctx, game, p, avatars, cx, cy, 44, p.id === game.hostId);
-    text(ctx, p.name, cx, cy + 66, 21, PALETTE.white, { align: 'center', max: 136 });
-    if (p.id === game.hostId) {
-      text(ctx, '房主', cx, cy + 90, 17, PALETTE.amber, { align: 'center' });
-    }
-  });
-  if (game.players.length < 2) {
-    text(ctx, '至少再一個人就能開始', 845, 420, 28, PALETTE.sky300, { align: 'center' });
-    text(ctx, '按下面的「加入」', 845, 462, 22, PALETTE.sky300, { align: 'center', light: true });
-  }
+  look.panel(ctx, { x: b, y: 40, w: 630, h: 595 });
+  const count = game.players.length;
+  text(ctx, `玩家 ${count} / ${MAX_PLAYERS}`, b + 36, 88, 30, look.ink);
+  seats(ctx, look, game, avatars, b, (p) => (p.id === game.hostId ? '房主' : ''), MAX_PLAYERS);
+  const [status, color] =
+    count < MIN_PLAYERS
+      ? ['至少再一個人就能開始，按下面的「加入」', look.dim]
+      : count < MAX_PLAYERS
+        ? ['可以開始了，也還能再加入', look.good]
+        : ['滿了，等房主按「開始」', look.accent];
+  text(ctx, status, b + 315, 604, 22, color, { align: 'center' });
   return encode(canvas);
 }
 
 // ── 作答中 ───────────────────────────────────────────────────────────────
 
-const VERDICTS: Readonly<Record<Verdict, readonly [string, string]>> = {
-  pending: ['等大家回答…', PALETTE.sky300],
-  yes: ['是', PALETTE.mint],
-  no: ['不是', PALETTE.rose],
-  split: ['意見不同', PALETTE.amber],
+const VERDICTS: Readonly<Record<Verdict, readonly [string, 'dim' | 'good' | 'bad' | 'accent']>> = {
+  pending: ['等大家回答…', 'dim'],
+  yes: ['是', 'good'],
+  no: ['不是', 'bad'],
+  split: ['意見不同', 'accent'],
 };
 const VISIBLE_ENTRIES = 4;
 
@@ -440,83 +495,108 @@ const EXAMPLES: Readonly<Record<PackId, string>> = {
   custom: '例如「是活的嗎？」「真的存在嗎？」',
 };
 
-function scoreboard(ctx: Ctx, game: GuessGame, avatars: Avatars, currentId: string): void {
-  panel(ctx, 470, 490, 690, 145);
+function scoreboard(
+  ctx: Ctx,
+  look: Look,
+  game: GuessGame,
+  avatars: Avatars,
+  currentId: string,
+  x: number,
+): void {
+  look.panel(ctx, { x, y: 490, w: 690, h: 145 });
   const players = game.active;
   // 七人以上排成兩列,否則名字會疊在一起。
-  const columns = players.length > 6 ? Math.ceil(players.length / 2) : players.length;
-  const cell = 670 / columns;
+  const perRow = players.length > 6 ? Math.ceil(players.length / 2) : players.length;
+  const cell = 670 / perRow;
   players.forEach((p, i) => {
-    const cx = 480 + cell * ((i % columns) + 0.5);
-    const color = p.id === currentId ? PALETTE.amber : PALETTE.white;
+    const cx = x + 10 + cell * ((i % perRow) + 0.5);
+    const color = p.id === currentId ? look.accent : look.ink;
     if (players.length > 6) {
-      const cy = 528 + Math.floor(i / columns) * 68;
+      const cy = 528 + Math.floor(i / perRow) * 68;
       avatar(ctx, game, p, avatars, cx - cell / 2 + 26, cy, 20, p.id === currentId);
       text(ctx, p.name, cx - cell / 2 + 52, cy - 10, 16, color, { max: cell - 58 });
-      text(ctx, `${p.score} 分`, cx - cell / 2 + 52, cy + 12, 15, PALETTE.sky300, { light: true });
+      text(ctx, `${p.score} 分`, cx - cell / 2 + 52, cy + 12, 15, look.dim, { light: true });
       return;
     }
     avatar(ctx, game, p, avatars, cx, 535, 30, p.id === currentId);
     text(ctx, p.name, cx, 585, 20, color, { align: 'center', max: cell - 12 });
-    text(ctx, `${p.score} 分`, cx, 611, 18, PALETTE.sky300, { align: 'center', light: true });
+    text(ctx, `${p.score} 分`, cx, 611, 18, look.dim, { align: 'center', light: true });
   });
 }
 
-export async function turnCard(game: GuessGame, turn: Turn, now: number): Promise<Buffer> {
+export async function turnCard(
+  game: GuessGame,
+  turn: Turn,
+  now: number,
+  id: LookId,
+): Promise<Buffer> {
   const player = game.players.find((p) => p.id === turn.playerId) as Player;
   const avatars = await avatarsOf(game.active);
-  const { canvas, ctx } = begin();
+  const { canvas, ctx, look } = begin(id);
   const { limit } = game.settings;
+  const { a, b } = columns(look, 400);
+  const mid = a + 200;
 
-  panel(ctx, 40, 40, 400, 595);
-  const g = ctx.createRadialGradient(240, 210, 20, 240, 210, 190);
-  g.addColorStop(0, rgba(PALETTE.amber, 0.32));
-  g.addColorStop(1, rgba(PALETTE.amber, 0));
-  ctx.fillStyle = g;
-  ctx.fillRect(42, 42, 396, 380);
-  text(ctx, `第 ${game.round} / ${game.settings.rounds} 回合・輪到`, 240, 84, 24, PALETTE.sky300, {
+  look.panel(ctx, { x: a, y: 40, w: 400, h: 595 });
+  glow(ctx, look.accent, mid, 210, 168);
+  text(ctx, `第 ${game.round} / ${game.settings.rounds} 回合・輪到`, mid, 84, 24, look.dim, {
     align: 'center',
     light: true,
   });
-  avatar(ctx, game, player, avatars, 240, 200, 80, true);
-  text(ctx, player.name, 240, 326, 44, PALETTE.white, { align: 'center', max: 340 });
-  text(ctx, '只有這位不知道答案', 240, 372, 22, PALETTE.sky300, { align: 'center', light: true });
-
-  const category = categoryLabel(game.settings);
-  const passes = `PASS ${player.passesLeft}`;
-  const width = pillWidth(ctx, category, 22) + 10 + pillWidth(ctx, passes, 22);
-  const left = 240 - width / 2;
-  const used = pill(ctx, category, left, 410, PALETTE.aqua);
-  pill(ctx, passes, left + used + 10, 410, player.passesLeft > 0 ? PALETTE.amber : PALETTE.sky300);
+  avatar(ctx, game, player, avatars, mid, 200, 80, true);
+  text(ctx, player.name, mid, 326, 44, look.ink, { align: 'center', max: 340 });
+  text(ctx, '只有這位不知道答案', mid, 372, 22, look.dim, { align: 'center', light: true });
+  pills(
+    ctx,
+    [
+      [categoryLabel(game.settings), look.info],
+      [`PASS ${player.passesLeft}`, player.passesLeft > 0 ? look.accent : look.dim],
+    ],
+    mid,
+    410,
+    'center',
+  );
 
   const timed = limit.kind === 'time';
   const total = timed ? limit.seconds * 1000 : limit.count;
   const remaining = timed ? Math.max(0, turn.dueAt - now) : limit.count - turn.entries.length;
   const share = Math.min(1, Math.max(0, remaining / total));
-  text(ctx, timed ? '剩餘時間' : '剩餘次數', 74, 494, 20, PALETTE.sky300, { light: true });
-  text(ctx, timed ? clock(remaining) : `${remaining} / ${total}`, 406, 494, 26, PALETTE.white, {
-    align: 'right',
-    mono: true,
-  });
-  roundRect(ctx, 74, 516, 332, 14, 7);
-  ctx.fillStyle = rgba(PALETTE.sky300, 0.2);
+  const low = share <= 1 / 3;
+  text(ctx, timed ? '剩餘時間' : '剩餘次數', a + 34, 494, 20, look.dim, { light: true });
+  text(
+    ctx,
+    timed ? clock(remaining) : `${remaining} / ${total}`,
+    a + 366,
+    494,
+    26,
+    low ? look.bad : look.ink,
+    { align: 'right', mono: true },
+  );
+  roundRect(ctx, a + 34, 516, 332, 14, 7);
+  ctx.fillStyle = rgba(look.dim, 0.25);
   ctx.fill();
   if (share > 0) {
-    roundRect(ctx, 74, 516, Math.max(14, 332 * share), 14, 7);
-    ctx.fillStyle = share > 1 / 3 ? PALETTE.amber : PALETTE.rose;
+    roundRect(ctx, a + 34, 516, Math.max(14, 332 * share), 14, 7);
+    ctx.fillStyle = low ? look.bad : look.accent;
     ctx.fill();
   }
-  text(ctx, '按「輸入」發問或直接猜名字', 240, 588, 22, PALETTE.amber, { align: 'center' });
+  const hint =
+    !timed && remaining === 1
+      ? '最後一次，直接猜名字吧'
+      : timed && low
+        ? '快沒時間了，直接猜名字吧'
+        : '按「輸入」發問或直接猜名字';
+  text(ctx, hint, mid, 588, 22, look.accent, { align: 'center' });
 
-  panel(ctx, 470, 40, 690, 425);
-  text(ctx, '猜題紀錄', 500, 80, 28, PALETTE.white);
-  text(ctx, `已猜 ${turn.entries.length} 次`, 1130, 80, 22, PALETTE.sky300, {
+  look.panel(ctx, { x: b, y: 40, w: 690, h: 425 });
+  text(ctx, '猜題紀錄', b + 30, 80, 28, look.ink);
+  text(ctx, `已猜 ${turn.entries.length} 次`, b + 660, 80, 22, look.dim, {
     align: 'right',
     light: true,
   });
   if (turn.entries.length === 0) {
-    text(ctx, '還沒有人發問', 815, 240, 32, PALETTE.sky300, { align: 'center' });
-    text(ctx, EXAMPLES[game.settings.pack], 815, 290, 22, PALETTE.sky300, {
+    text(ctx, '還沒有人發問', b + 345, 240, 32, look.dim, { align: 'center' });
+    text(ctx, EXAMPLES[game.settings.pack], b + 345, 290, 22, look.dim, {
       align: 'center',
       light: true,
     });
@@ -524,53 +604,57 @@ export async function turnCard(game: GuessGame, turn: Turn, now: number): Promis
   turn.entries.slice(-VISIBLE_ENTRIES).forEach((entry, i, shown) => {
     const latest = i === shown.length - 1;
     const y = 112 + i * 84;
-    roundRect(ctx, 494, y, 642, 70, 16);
-    ctx.fillStyle = latest ? rgba(PALETTE.amber, 0.16) : rgba(PALETTE.sky500, 0.28);
-    ctx.fill();
-    text(ctx, String(entry.number), 526, y + 36, 24, PALETTE.sky300, {
-      mono: true,
-      align: 'center',
-    });
+    row(ctx, look, { x: b + 24, y, w: 642, h: 70 }, latest);
+    text(ctx, String(entry.number), b + 56, y + 36, 24, look.dim, { mono: true, align: 'center' });
     const verdict = verdictOf(entry);
     // 只有最新一題還能回答;舊的沒人理就標「沒人回答」,不要永遠顯示在等。
-    const [label, color] =
-      verdict === 'pending' && !latest ? ['沒人回答', PALETTE.sky300] : VERDICTS[verdict];
+    const [label, tone] =
+      verdict === 'pending' && !latest ? (['沒人回答', 'dim'] as const) : VERDICTS[verdict];
     const w = pillWidth(ctx, label, 22);
-    pill(ctx, label, 1118 - w, y + 14, color);
-    text(ctx, entry.text, 560, y + 36, 28, PALETTE.white, { max: 1118 - w - 20 - 560 });
+    pill(ctx, label, b + 648 - w, y + 14, look[tone]);
+    text(ctx, entry.text, b + 90, y + 36, 28, look.ink, { max: 648 - w - 20 - 90 });
   });
 
-  scoreboard(ctx, game, avatars, player.id);
+  scoreboard(ctx, look, game, avatars, player.id, b);
   return encode(canvas);
 }
 
 // ── 秘密答案 ─────────────────────────────────────────────────────────────
 
-export async function secretCard(game: GuessGame, turn: Turn, art: Art): Promise<Buffer> {
+export async function secretCard(
+  game: GuessGame,
+  turn: Turn,
+  art: Art,
+  id: LookId,
+): Promise<Buffer> {
   const player = game.players.find((p) => p.id === turn.playerId) as Player;
   const avatars = await avatarsOf([player]);
-  const { canvas, ctx } = begin();
+  const { canvas, ctx, look } = begin(id);
   const { person } = turn;
+  const { a, b } = columns(look, 680);
 
-  text(ctx, '秘密答案・只有你看得到', 40, 68, 28, PALETTE.amber);
-  drawArt(ctx, art, { x: 40, y: 110, w: 680, h: 383 }, 24);
+  look.panel(ctx, { x: 40, y: 34, w: 1120, h: 62 });
+  text(ctx, '秘密答案・只有你看得到', 600, 66, 28, look.accent, { align: 'center' });
+  look.frame(ctx, { x: a, y: 116, w: 680, h: 387 }, (box, radius) =>
+    drawArt(ctx, look, art, box, radius),
+  );
 
-  panel(ctx, 750, 110, 410, 383);
-  text(ctx, `${player.name} 要猜的是`, 786, 160, 24, PALETTE.sky300, { light: true, max: 340 });
-  shrinkText(ctx, person.name, 786, 226, 64, 340, 24);
-  pill(ctx, person.work || GROUP_LABEL[person.group], 786, 278, PALETTE.aqua, 22, 300);
+  look.panel(ctx, { x: b, y: 116, w: 410, h: 387 });
+  text(ctx, `${player.name} 要猜的是`, b + 36, 166, 24, look.dim, { light: true, max: 340 });
+  shrinkText(ctx, person.name, b + 36, 232, 64, look.ink, 340);
+  pill(ctx, person.work || GROUP_LABEL[person.group], b + 36, 284, look.info, 22, 300);
   if (person.aliases.length > 0) {
-    text(ctx, '這些也算對', 786, 366, 20, PALETTE.sky300, { light: true });
+    text(ctx, '這些也算對', b + 36, 372, 20, look.dim, { light: true });
     ctx.font = `bold 24px ${FONT_TEXT}`;
     wrapLines(ctx, person.aliases.slice(0, 4).join('、'), 340, 2).forEach((line, i) => {
-      text(ctx, line, 786, 402 + i * 36, 24, PALETTE.white);
+      text(ctx, line, b + 36, 408 + i * 36, 24, look.ink);
     });
   }
 
-  panel(ctx, 40, 523, 1120, 112);
-  avatar(ctx, game, player, avatars, 104, 579, 36);
-  text(ctx, '別說出名字！被問到時，回答「是」或「不是」就好', 164, 579, 30, PALETTE.white, {
-    max: 960,
+  look.panel(ctx, { x: 40, y: 523, w: 1120, h: 112 });
+  avatar(ctx, game, player, avatars, 114, 579, 36);
+  text(ctx, '別說出名字！被問到時，回答「是」或「不是」就好', 174, 579, 30, look.ink, {
+    max: 950,
   });
   return encode(canvas);
 }
@@ -588,66 +672,111 @@ const HEADLINE: Readonly<Record<EndReason, (name: string) => string>> = {
   passed: (name) => `${name} 用了 PASS`,
 };
 
-export async function revealCard(game: GuessGame, outcome: Outcome, art: Art): Promise<Buffer> {
+/** 猜中是強調色,沒猜出來是紅色;自己或大家決定跳過的不算失敗。 */
+const TONE: Readonly<Record<EndReason, 'accent' | 'bad' | 'info' | 'dim'>> = {
+  solved: 'accent',
+  time: 'bad',
+  tries: 'bad',
+  idle: 'dim',
+  forfeit: 'dim',
+  voted: 'info',
+  left: 'dim',
+  passed: 'info',
+};
+
+export async function revealCard(
+  game: GuessGame,
+  outcome: Outcome,
+  art: Art,
+  id: LookId,
+): Promise<Buffer> {
   const player = game.players.find((p) => p.id === outcome.playerId) as Player;
   const avatars = await avatarsOf([player]);
-  const { canvas, ctx } = begin();
-  const won = outcome.reason === 'solved';
-  const { person } = outcome;
+  const { canvas, ctx, look } = begin(id);
+  const { person, reason } = outcome;
+  const won = reason === 'solved';
+  const tone = look[TONE[reason]];
+  const headline = HEADLINE[reason](player.name);
 
-  drawArt(ctx, art, { x: 0, y: 0, w: W, h: H }, 0, { x: 40, y: 16, w: W - 80, h: 410 });
-  const g = ctx.createLinearGradient(0, 150, 0, H);
-  g.addColorStop(0, rgba(PALETTE.sky900, 0));
-  g.addColorStop(0.5, rgba(PALETTE.sky900, 0.55));
-  g.addColorStop(0.66, rgba(PALETTE.sky900, 0.9));
-  g.addColorStop(1, rgba(PALETTE.sky900, 0.98));
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+  const facts: (readonly [string, string])[] = [
+    [person.work || GROUP_LABEL[person.group], look.info],
+  ];
+  if (outcome.tries > 0) facts.push([`猜了 ${outcome.tries} 次`, look.dim]);
+  // PASS 之後還是同一個人的回合:沒有得分,也還沒輪到下一位。
+  const passed = reason === 'passed';
+  if (!passed) facts.push([`花了 ${duration(outcome.elapsedMs)}`, look.dim]);
+  const next = game.upcoming();
+  const footer = passed ? '換一題，繼續猜' : next ? `下一位：${next.name}` : '最後一題，準備看排名';
+  const points = passed ? '' : `+${outcome.points}`;
 
-  if (won) {
-    const random = seededRandom(person.name);
-    const colors = [PALETTE.amber, PALETTE.teal, PALETTE.pink, PALETTE.violet];
-    for (let i = 0; i < 90; i += 1) {
-      ctx.save();
-      ctx.translate(random() * W, random() * 330);
-      ctx.rotate(random() * 6);
-      ctx.fillStyle = colors[i % 4] as string;
-      ctx.fillRect(-7, -3, 14, 6);
-      ctx.restore();
+  if (look.reveal === 'frame') {
+    const { a, b } = columns(look, 650);
+    const box = { x: a + 6, y: 48, w: 638, h: 430 };
+    look.frame(ctx, box, (inner, radius) => drawArt(ctx, look, art, inner, radius));
+    look.panel(ctx, { x: b, y: 40, w: 440, h: 446 });
+    if (won) drawParty(ctx, look, person.name, { x: b + 16, y: 56, w: 408, h: 170 });
+    glow(ctx, tone, b + 220, 146, 100);
+    drawMotif(ctx, reason, b + 220, 142, 58, tone);
+    ctx.font = `bold 28px ${FONT_TEXT}`;
+    const lines = wrapLines(ctx, headline, 384, 2);
+    lines.forEach((line, i) => {
+      const y = 262 + (i - (lines.length - 1) / 2) * 36;
+      text(ctx, line, b + 220, y, 28, tone, { align: 'center' });
+    });
+    text(ctx, '答案是', b + 220, 328, 20, look.dim, { align: 'center', light: true });
+    shrinkText(ctx, person.name, b + 220, 386, 62, look.ink, 392, 'center');
+    pills(ctx, facts.slice(0, 1), b + 220, 430, 'center', 350);
+
+    look.panel(ctx, { x: 40, y: 512, w: 1120, h: 123 });
+    avatar(ctx, game, player, avatars, 122, 573, 44, won);
+    pills(ctx, facts.slice(1), 196, 553);
+    const edge = points ? 1000 : 1120;
+    text(ctx, footer, edge, 574, 26, look.ink, { align: 'right', max: 380 });
+    if (points) {
+      const color = won ? look.accent : look.dim;
+      text(ctx, points, 1124, 575, 66, color, { align: 'right', mono: true });
     }
-  }
-
-  avatar(ctx, game, player, avatars, 122, 500, 62, won);
-  text(
-    ctx,
-    HEADLINE[outcome.reason](player.name),
-    214,
-    452,
-    32,
-    won ? PALETTE.amber : PALETTE.rose,
-    {
-      max: 700,
-    },
-  );
-  shrinkText(ctx, person.name, 214, 522, 76, 640);
-
-  let x = 60;
-  x += pill(ctx, person.work || GROUP_LABEL[person.group], x, 596, PALETTE.aqua, 22, 360) + 12;
-  if (outcome.tries > 0) x += pill(ctx, `猜了 ${outcome.tries} 次`, x, 596, PALETTE.sky300) + 12;
-  if (outcome.reason === 'passed') {
-    // 還是同一個人的回合:沒有得分,也還沒輪到下一位。
-    text(ctx, '換一題，繼續猜', 1140, 617, 26, PALETTE.white, { align: 'right', max: 330 });
     return encode(canvas);
   }
-  pill(ctx, `花了 ${duration(outcome.elapsedMs)}`, x, 596, PALETTE.sky300);
 
-  text(ctx, `+${outcome.points}`, 1140, 500, 104, won ? PALETTE.amber : PALETTE.sky300, {
-    align: 'right',
-    mono: true,
-  });
-  const next = game.upcoming();
-  text(ctx, next ? `下一位：${next.name}` : '最後一題，準備看排名', 1140, 617, 26, PALETTE.white, {
-    align: 'right',
+  drawArt(ctx, look, art, { x: 0, y: 0, w: W, h: H }, 0, { x: 40, y: 16, w: W - 80, h: 410 });
+  const veil = ctx.createLinearGradient(0, 150, 0, H);
+  veil.addColorStop(0, rgba(look.deep, 0));
+  veil.addColorStop(0.5, rgba(look.deep, 0.55));
+  veil.addColorStop(0.6, rgba(look.deep, 0.9));
+  veil.addColorStop(1, rgba(look.deep, 0.98));
+  ctx.fillStyle = veil;
+  ctx.fillRect(0, 0, W, H);
+  if (won) drawParty(ctx, look, person.name, { x: 0, y: 0, w: W, h: 330 });
+
+  // 右上角一枚徽章,一眼看出這題怎麼結束的。
+  ctx.beginPath();
+  ctx.arc(1110, 90, 62, 0, Math.PI * 2);
+  ctx.fillStyle = rgba(look.deep, 0.82);
+  ctx.fill();
+  ctx.strokeStyle = tone;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  drawMotif(ctx, reason, 1110, 90, 34, tone);
+
+  if (look.reveal === 'center') {
+    text(ctx, headline, 600, 448, 32, tone, { align: 'center', max: 760 });
+    shrinkText(ctx, person.name, 600, 514, 72, look.ink, 720, 'center');
+    pills(ctx, facts, 600, 576, 'center');
+    avatar(ctx, game, player, avatars, 122, 520, 62, won);
+  } else {
+    text(ctx, headline, 214, 452, 32, tone, { max: 700 });
+    shrinkText(ctx, person.name, 214, 522, 76, look.ink, 640);
+    pills(ctx, facts, 60, 596);
+    avatar(ctx, game, player, avatars, 122, 500, 62, won);
+  }
+  if (points) {
+    const color = won ? look.accent : look.dim;
+    text(ctx, points, 1140, 500, 104, color, { align: 'right', mono: true });
+  }
+  const centered = look.reveal === 'center';
+  text(ctx, footer, centered ? 600 : 1140, centered ? 648 : 617, 26, look.ink, {
+    align: centered ? 'center' : 'right',
     max: 330,
   });
   return encode(canvas);
@@ -655,63 +784,99 @@ export async function revealCard(game: GuessGame, outcome: Outcome, art: Art): P
 
 // ── 排名 ────────────────────────────────────────────────────────────────
 
-export async function resultCard(game: GuessGame): Promise<Buffer> {
+export async function resultCard(game: GuessGame, id: LookId): Promise<Buffer> {
   const ranking = game.ranking();
   const avatars = await avatarsOf(ranking);
-  const { canvas, ctx } = begin();
+  const { canvas, ctx, look } = begin(id);
   const best = ranking[0]?.score ?? 0;
   const winners = best > 0 ? ranking.filter((p) => p.score === best) : [];
+  const { a, b } = columns(look, 400);
+  const mid = a + 200;
 
-  panel(ctx, 40, 40, 400, 595);
-  const g = ctx.createRadialGradient(240, 260, 20, 240, 260, 210);
-  g.addColorStop(0, rgba(PALETTE.amber, 0.4));
-  g.addColorStop(1, rgba(PALETTE.amber, 0));
-  ctx.fillStyle = g;
-  ctx.fillRect(42, 42, 396, 460);
-  const title = winners.length === 0 ? '沒有人得分' : winners.length > 1 ? '並列第一' : '冠軍';
-  text(ctx, title, 240, 104, 44, PALETTE.amber, { align: 'center' });
-  const shown = winners.slice(0, 3);
-  shown.forEach((p, i) => {
-    const r = shown.length === 1 ? 100 : 56;
-    const cx = 240 + (i - (shown.length - 1) / 2) * 122;
-    avatar(ctx, game, p, avatars, cx, 270, r, true);
-  });
-  const names = winners.map((p) => p.name).join('、');
-  if (names) {
-    text(ctx, names, 240, 430, 40, PALETTE.white, { align: 'center', max: 350 });
-    text(ctx, `${best} 分`, 240, 500, 48, PALETTE.amber, { align: 'center' });
+  look.panel(ctx, { x: a, y: 40, w: 400, h: 595 });
+  if (winners.length > 0) {
+    drawParty(ctx, look, game.hostId, { x: a + 20, y: 130, w: 360, h: 260 });
   }
-  text(ctx, `共 ${game.players.length} 位玩家`, 240, 590, 22, PALETTE.sky300, {
+  glow(ctx, winners.length > 0 ? look.accent : look.dim, mid, 270, 190);
+  const title = winners.length === 0 ? '沒有人得分' : winners.length > 1 ? '並列第一' : '冠軍';
+  text(ctx, title, mid, 92, 44, look.accent, { align: 'center' });
+  if (winners.length === 0) {
+    drawMotif(ctx, 'empty', mid, 280, 92, look.dim);
+    text(ctx, '這次的題目太難了', mid, 440, 28, look.ink, { align: 'center' });
+  } else {
+    const shown = winners.slice(0, 3);
+    const r = shown.length === 1 ? 92 : 54;
+    shown.forEach((p, i) => {
+      const cx = mid + (i - (shown.length - 1) / 2) * 120;
+      avatar(ctx, game, p, avatars, cx, 288, r, true);
+    });
+    const motif = shown.length === 1 ? 'crown' : 'tie';
+    drawMotif(ctx, motif, mid, shown.length === 1 ? 164 : 186, 34, look.accent);
+    const names = winners.map((p) => p.name).join('、');
+    text(ctx, names, mid, 430, 40, look.ink, { align: 'center', max: 350 });
+    text(ctx, `${best} 分`, mid, 500, 48, look.accent, { align: 'center' });
+  }
+  text(ctx, `共 ${game.players.length} 位玩家`, mid, 590, 22, look.dim, {
     align: 'center',
     light: true,
   });
 
-  panel(ctx, 470, 40, 690, 595);
-  text(ctx, '最終排名', 500, 84, 30, PALETTE.white);
-  const columns = ranking.length > 6 ? 2 : 1;
-  const width = columns === 1 ? 642 : 315;
+  look.panel(ctx, { x: b, y: 40, w: 690, h: 595 });
+  text(ctx, '最終排名', b + 30, 84, 30, look.ink);
+  const single = ranking.length <= 6;
+  const width = single ? 642 : 315;
   ranking.forEach((p, i) => {
-    const x = 494 + Math.floor(i / 6) * (width + 12);
+    const x = b + 24 + Math.floor(i / 6) * (width + 12);
     const y = 122 + (i % 6) * 84;
     // 同分同名次。
     const place = ranking.findIndex((q) => q.score === p.score) + 1;
-    roundRect(ctx, x, y, width, 72, 16);
-    ctx.fillStyle =
-      place === 1 && best > 0 ? rgba(PALETTE.amber, 0.18) : rgba(PALETTE.sky500, 0.28);
-    ctx.fill();
-    text(ctx, String(place), x + 28, y + 37, 26, PALETTE.sky300, { mono: true, align: 'center' });
+    row(ctx, look, { x, y, w: width, h: 72 }, place === 1 && best > 0);
+    text(ctx, String(place), x + 28, y + 37, 26, look.dim, { mono: true, align: 'center' });
     avatar(ctx, game, p, avatars, x + 78, y + 36, 26);
-    text(ctx, `${p.score} 分`, x + width - 18, y + 37, 26, PALETTE.amber, { align: 'right' });
-    const detail = columns === 1 ? `猜中 ${p.solved} 題` : '';
-    if (detail) {
-      text(ctx, detail, x + width - 118, y + 38, 20, PALETTE.sky300, {
+    text(ctx, `${p.score} 分`, x + width - 18, y + 37, 26, look.accent, { align: 'right' });
+    if (single) {
+      text(ctx, `猜中 ${p.solved} 題`, x + width - 118, y + 38, 20, look.dim, {
         align: 'right',
         light: true,
       });
     }
-    text(ctx, p.name, x + 118, y + 37, columns === 1 ? 28 : 22, PALETTE.white, {
-      max: columns === 1 ? 270 : 108,
-    });
+    text(ctx, p.name, x + 118, y + 37, single ? 28 : 22, look.ink, { max: single ? 270 : 108 });
   });
+  return encode(canvas);
+}
+
+// ── 提前收場 ─────────────────────────────────────────────────────────────
+
+export type ClosedWhy = 'stopped' | 'expired' | 'deserted';
+
+const CLOSED: Readonly<Record<ClosedWhy, string>> = {
+  stopped: '提前結束',
+  expired: '太久沒開始',
+  deserted: '大家都離開了',
+};
+
+/** 沒有走到排名就收掉的場。玩到一半的話,把目前的分數留在上面。 */
+export async function closedCard(game: GuessGame, why: ClosedWhy, id: LookId): Promise<Buffer> {
+  const avatars = await avatarsOf(game.players);
+  const { canvas, ctx, look } = begin(id);
+  const { a, b } = columns(look, 460);
+  const mid = a + 230;
+
+  look.panel(ctx, { x: a, y: 40, w: 460, h: 595 });
+  glow(ctx, look.dim, mid, 240, 180);
+  drawMotif(ctx, why, mid, 240, 96, look.info);
+  text(ctx, CLOSED[why], mid, 430, 52, look.ink, { align: 'center', max: 400 });
+  text(ctx, '這場猜人名收掉了', mid, 494, 24, look.dim, { align: 'center', light: true });
+  text(ctx, '用 /guess 可以再開一場', mid, 590, 22, look.accent, { align: 'center' });
+
+  look.panel(ctx, { x: b, y: 40, w: 630, h: 595 });
+  const { length } = game.players;
+  text(ctx, `這場的玩家 ${length} 位`, b + 36, 88, 30, look.ink);
+  // 沒開始過就沒有分數可說。
+  const score = (p: Player): string => (game.round > 0 ? `${p.score} 分` : '');
+  seats(ctx, look, game, avatars, b, score, length);
+  if (length === 0) {
+    text(ctx, '座位都空了', b + 315, 330, 32, look.dim, { align: 'center' });
+  }
   return encode(canvas);
 }
