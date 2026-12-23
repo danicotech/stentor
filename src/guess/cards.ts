@@ -77,12 +77,41 @@ export function isWhole(bytes: Buffer): boolean {
   }
   const head = bytes.toString('latin1', 0, 4);
   if (head === 'RIFF') return size >= 12 && bytes.readUInt32LE(4) + 8 <= size;
-  if (head === 'GIF8') return bytes.lastIndexOf(0x3b) >= size - 64;
-  // 有些 JPEG 在結尾記號後面還有別的資料,所以只看尾段。
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    return bytes.subarray(Math.max(2, size - 1024)).lastIndexOf(Buffer.from([0xff, 0xd9])) >= 0;
-  }
+  if (head === 'GIF8') return isWholeGif(bytes);
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return isWholeJpeg(bytes);
   return size >= 4 && !'\x89PNG'.startsWith(head);
+}
+
+/** 一段一段走到影像資料才找結尾記號:EXIF 縮圖也是 JPEG,自己就有一個。 */
+function isWholeJpeg(bytes: Buffer): boolean {
+  let at = 2;
+  while (at + 4 <= bytes.length) {
+    if (bytes[at] !== 0xff) return false;
+    const marker = bytes[at + 1];
+    if (marker === 0xff) {
+      at += 1;
+      continue;
+    }
+    at += 2 + bytes.readUInt16BE(at + 2);
+    if (marker === 0xda) return bytes.indexOf(Buffer.from([0xff, 0xd9]), at) >= 0;
+  }
+  return false;
+}
+
+function isWholeGif(bytes: Buffer): boolean {
+  const palette = (flags = 0): number => (flags & 0x80 ? 3 << ((flags & 7) + 1) : 0);
+  let at = 13 + palette(bytes[10]);
+  while (at < bytes.length) {
+    const kind = bytes[at];
+    if (kind === 0x3b) return true;
+    if (kind === 0x21) at += 2;
+    else if (kind === 0x2c) at += 11 + palette(bytes[at + 9]);
+    else return false;
+    // 後面接一串「長度＋資料」,長度 0 表示結束。
+    while (at < bytes.length && bytes[at] !== 0) at += 1 + (bytes[at] as number);
+    at += 1;
+  }
+  return false;
 }
 
 async function download(url: string): Promise<Buffer | null> {

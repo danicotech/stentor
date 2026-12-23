@@ -140,6 +140,23 @@ describe('題庫', () => {
         assert.equal(isWhole(whole.subarray(0, keep)), false, `${type} 只留 ${keep}`);
       }
     }
+    // EXIF 縮圖自己也有結尾記號,不能當成整張圖的結尾;結尾後面多出來的資料不算壞。
+    const jpeg = canvas.toBuffer('image/jpeg');
+    const exif = Buffer.concat([
+      jpeg.subarray(0, 2),
+      Buffer.from([0xff, 0xe1, (jpeg.length + 2) >> 8, (jpeg.length + 2) & 0xff]),
+      jpeg,
+      jpeg.subarray(2),
+    ]);
+    assert.ok(isWhole(exif));
+    assert.ok(isWhole(Buffer.concat([exif, Buffer.alloc(3000)])));
+    assert.equal(isWhole(exif.subarray(0, jpeg.length + 200)), false);
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    assert.ok(isWhole(gif));
+    assert.ok(isWhole(Buffer.concat([gif, Buffer.alloc(100)])));
+    for (let keep = 0; keep < gif.length; keep += 1) {
+      assert.equal(isWhole(gif.subarray(0, keep)), false, `gif 只留 ${keep}`);
+    }
     const broken = Buffer.from(canvas.toBuffer('image/png'));
     broken.writeUInt8(broken.readUInt8(50) ^ 0xff, 50);
     assert.equal(isWhole(broken), false);
