@@ -430,13 +430,14 @@ export async function lobbyCard(game: GuessGame, id: LookId): Promise<Buffer> {
 
   const rows: readonly (readonly [string, string])[] = [
     ['題目', PACKS[settings.pack].label],
+    ['深度', settings.depth === 5 ? '5（全部）' : `${settings.depth}（最深 5）`],
     ['每題', limitLabel(settings.limit)],
     ['免費 PASS', settings.passes === 0 ? '不能用' : `每人 ${settings.passes} 次`],
     ['回合', `每人輪 ${settings.rounds} 次`],
   ];
   rows.forEach(([label, value], i) => {
-    const y = 232 + i * 62;
-    row(ctx, look, { x: a + 26, y: y - 26, w: 408, h: 52 });
+    const y = 218 + i * 55;
+    row(ctx, look, { x: a + 26, y: y - 24, w: 408, h: 48 });
     text(ctx, label, a + 46, y, 22, look.dim, { light: true });
     text(ctx, value, a + 414, y, 26, look.ink, { align: 'right' });
   });

@@ -12,12 +12,15 @@ import {
   type APIComponentInMessageActionRow,
   type APIModalInteractionResponseCallbackData,
   type APIStringSelectComponent,
+  type APITextDisplayComponent,
 } from 'discord.js';
 
 import {
+  groupsOf,
   limitLabel,
   MIN_PLAYERS,
   PASS_CHOICES,
+  questionsFor,
   ROUND_CHOICES,
   TIME_CHOICES,
   TRY_CHOICES,
@@ -26,7 +29,17 @@ import {
   type Settings,
   type Turn,
 } from './game.ts';
-import { GROUP_IDS, GROUP_LABEL, isGroupId, isPackId, PACKS, type PackId } from './pool.ts';
+import {
+  DEPTHS,
+  GROUP_IDS,
+  GROUP_LABEL,
+  isGroupId,
+  isPackId,
+  PACKS,
+  type Depth,
+  type PackId,
+  type Person,
+} from './pool.ts';
 
 export const GUESS_PREFIX = 'guess:';
 export const ANSWER_FIELD = 'text';
@@ -38,6 +51,7 @@ export const ACTIONS = [
   'settings',
   'pack',
   'groups',
+  'depth',
   'limit',
   'passes',
   'rounds',
@@ -151,7 +165,7 @@ export function confirmRow(action: 'forfeit-yes' | 'leave-yes' | 'end', id: stri
 
 const PACK_HINT: Readonly<Record<PackId, string>> = {
   all: '所有分類都有',
-  real: 'YouTuber、實況主、明星、歷史人物',
+  real: 'YouTuber、實況主、明星、歷史與政商名人',
   fictional: '動漫、遊戲、寶可夢、影視、VTuber、物品、食物、動物',
   pokemon: '全國圖鑑全部的寶可夢',
   pal: '《幻獸帕魯》全部的帕魯',
@@ -161,6 +175,14 @@ const PACK_HINT: Readonly<Record<PackId, string>> = {
   animal: '寵物、野生動物、海洋生物、昆蟲、恐龍',
   job: '各行各業的職業',
   custom: '自己勾選分類',
+};
+
+const DEPTH_HINT: Readonly<Record<Depth, string>> = {
+  1: '沒在接觸的人也認得：魯夫、周杰倫、珍珠奶茶',
+  2: '加上多數年輕人認得的：五條悟、噴火龍',
+  3: '加上有在看、有在玩的人認得的：安室透、芙莉蓮',
+  4: '加上粉絲才認得的：京極真、兔田佩克拉',
+  5: '全部的題目，很冷門的也會出',
 };
 
 function select(
@@ -187,7 +209,7 @@ const LIMITS: readonly Limit[] = [
   ...TRY_CHOICES.map((count) => ({ kind: 'tries', count }) as const),
 ];
 
-export function settingsRows(id: string, settings: Settings): Row[] {
+function settingsRows(id: string, settings: Settings): Row[] {
   const rows = [
     select(
       customId('pack', id),
@@ -215,6 +237,16 @@ export function settingsRows(id: string, settings: Settings): Row[] {
     );
   }
   rows.push(
+    select(
+      customId('depth', id),
+      '深度',
+      DEPTHS.map((n) => ({
+        label: `深度：${n}`,
+        value: String(n),
+        description: DEPTH_HINT[n],
+        default: n === settings.depth,
+      })),
+    ),
     select(
       customId('limit', id),
       '每題限制',
@@ -246,6 +278,38 @@ export function settingsRows(id: string, settings: Settings): Row[] {
   return rows;
 }
 
+/** 設定選單上面那句話:這樣選有幾題,哪些分類在這個深度沒有題目。 */
+export function settingsNote(people: readonly Person[], settings: Settings): string {
+  const questions = questionsFor(people, settings);
+  if (questions.length === 0) return nothingToDraw(people, settings);
+  const found = new Set(questions.map((p) => p.group));
+  const absent = groupsOf(settings).filter((g) => !found.has(g));
+  const count = `改了就會生效。現在會出 ${questions.length.toLocaleString('en-US')} 題。`;
+  return absent.length === 0
+    ? count
+    : `${count}\n這個深度沒有題目的分類：${absent.map((g) => GROUP_LABEL[g]).join('、')}`;
+}
+
+/** 抽不到題時跟房主說什麼。太淺的話直接說要調到幾。 */
+export function nothingToDraw(people: readonly Person[], settings: Settings): string {
+  const depth = DEPTHS.find((d) => questionsFor(people, { ...settings, depth: d }).length > 0);
+  return depth === undefined || depth <= settings.depth
+    ? '這個題目目前抽不到東西，換一個題目再開始。'
+    : `這個題目在深度 ${settings.depth} 沒有題目，把深度調到 ${depth} 以上再開始。`;
+}
+
+/** 選自訂時有六個選單,一般訊息最多五列,所以用 Components V2(文字也是元件)。 */
+export function settingsPanel(
+  id: string,
+  settings: Settings,
+  people: readonly Person[],
+): readonly (APITextDisplayComponent | Row)[] {
+  return [
+    { type: ComponentType.TextDisplay, content: settingsNote(people, settings) },
+    ...settingsRows(id, settings),
+  ];
+}
+
 /** 選單的值 → 新設定。值不認得就原樣退回(舊訊息、被竄改的 payload)。 */
 export function applySetting(
   settings: Settings,
@@ -259,6 +323,10 @@ export function applySetting(
     case 'groups': {
       const groups = values.filter(isGroupId);
       return groups.length > 0 ? { ...settings, groups } : settings;
+    }
+    case 'depth': {
+      const depth = DEPTHS.find((n) => String(n) === value);
+      return depth === undefined ? settings : { ...settings, depth };
     }
     case 'limit': {
       const limit = LIMITS.find((l) => limitValue(l) === value);

@@ -48,7 +48,7 @@ export const GROUP_LABEL: Readonly<Record<GroupId, string>> = {
   creator: 'YouTuber・實況主',
   vtuber: 'VTuber',
   star: '歌手藝人運動員',
-  history: '歷史人物',
+  history: '古今名人',
   fiction: '小說神話影視',
   anime: '動漫人物',
   game: '遊戲角色',
@@ -128,6 +128,13 @@ export function isGroupId(value: string): value is GroupId {
   return Object.hasOwn(GROUP_LABEL, value);
 }
 
+/**
+ * 要多熟才認得:1 是沒在接觸的人也認得,5 是要翻圖鑑才知道。
+ * 每一級的界線寫在題庫的 README,程式只負責比大小。
+ */
+export const DEPTHS = [1, 2, 3, 4, 5] as const;
+export type Depth = (typeof DEPTHS)[number];
+
 export interface Person {
   /** 顯示用的名字:題庫裡用來區分同名者的括號已經拿掉(作品會另外顯示)。 */
   readonly name: string;
@@ -136,6 +143,7 @@ export interface Person {
   /** http(s) 網址;題庫資料夾裡的圖由 PoolFile 換成 file: 網址。 */
   readonly imageUrl: string;
   readonly group: GroupId;
+  readonly depth: Depth;
 }
 
 /** 「貝吉塔（七龍珠）」。同名的人很多,公布時一定要帶作品。 */
@@ -207,6 +215,7 @@ export function toPeople(text: string): Person[] {
   const alias = column('別名');
   const work = column('作品或類型');
   const image = column('圖片網址');
+  const depth = column('深度');
 
   const people: Person[] = [];
   for (const row of rows) {
@@ -224,6 +233,8 @@ export function toPeople(text: string): Person[] {
       imageUrl: row[image] ?? '',
       // 題庫把 VTuber 收在「網紅明星」;遊戲要分得開真人與虛擬角色。
       group: base === 'creator' && label.includes('VTuber') ? 'vtuber' : base,
+      // 忘了標的當作最冷門:寧可少出現,也不要混進「大家都認得」。
+      depth: DEPTHS.find((d) => String(d) === row[depth]) ?? 5,
     });
   }
   return people;
@@ -263,11 +274,16 @@ export class PoolFile {
 
 export type Random = () => number;
 
+/** 題數到這裡就跟其他分類一樣常出現。 */
+const FULL_WEIGHT = 40;
+
 /**
  * 一場遊戲的牌堆。
  *
  * 先抽分類、再抽人:動漫與遊戲佔了題庫七成,直接對全部人物隨機的話,
  * 大混合幾乎抽不到其他類。同一場不重複,全部抽完才重新洗。
+ *
+ * 題目太少的分類(調淺時可能只剩一兩題)按題數降低機率,不然每一場都會抽到同一題。
  */
 export class Deck {
   readonly #groups: ReadonlyMap<GroupId, readonly Person[]>;
@@ -288,11 +304,22 @@ export class Deck {
     if (this.#left.size === 0) {
       this.#left = new Map([...this.#groups].map(([g, list]) => [g, [...list]]));
     }
-    const groups = [...this.#left.keys()];
-    const group = groups[Math.floor(this.#random() * groups.length)] as GroupId;
+    const group = this.#pickGroup();
     const list = this.#left.get(group) as Person[];
     const [person] = list.splice(Math.floor(this.#random() * list.length), 1);
     if (list.length === 0) this.#left.delete(group);
     return person ?? null;
+  }
+
+  #pickGroup(): GroupId {
+    const weights = [...this.#left.keys()].map(
+      (g) => [g, Math.min(this.#groups.get(g)?.length ?? 0, FULL_WEIGHT)] as const,
+    );
+    let at = this.#random() * weights.reduce((sum, [, w]) => sum + w, 0);
+    for (const [group, weight] of weights) {
+      at -= weight;
+      if (at < 0) return group;
+    }
+    return (weights.at(-1) as (typeof weights)[number])[0];
   }
 }

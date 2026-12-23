@@ -47,7 +47,8 @@ import {
   overRows,
   parseId,
   revealRows,
-  settingsRows,
+  nothingToDraw,
+  settingsPanel,
   turnRows,
   type ParsedId,
   type Row,
@@ -55,6 +56,7 @@ import {
 import {
   DEFAULT_SETTINGS,
   groupsOf,
+  questionsFor,
   GuessGame,
   MAX_PLAYERS,
   REVEAL_MS,
@@ -109,6 +111,8 @@ interface Reveal {
 interface Room {
   readonly id: string;
   readonly channel: GuildTextBasedChannel;
+  /** 開場時讀到的題庫。檔案中途被改或讀不到,都不影響這一場。 */
+  readonly people: readonly Person[];
   readonly game: GuessGame;
   readonly seats: Map<string, Seat>;
   /** 第幾個畫面:等人是 0,每換一題加一,排名再加一。決定用哪一款樣式。 */
@@ -226,12 +230,20 @@ export class GuessCommands {
       return;
     }
     if (interaction.isStringSelectMenu()) {
-      if (room.game.hostId !== interaction.user.id || room.game.stage !== 'lobby') {
+      // 按了開始、還在等第一張圖時,牌堆已經照舊設定排好了。
+      if (
+        room.game.hostId !== interaction.user.id ||
+        room.game.stage !== 'lobby' ||
+        room.switching
+      ) {
         await whisper(interaction, '現在不能改設定。');
         return;
       }
       room.game.settings = applySetting(room.game.settings, parsed.action, interaction.values);
-      await interaction.update({ components: settingsRows(room.id, room.game.settings) });
+      await interaction.update({
+        flags: MessageFlags.IsComponentsV2,
+        components: settingsPanel(room.id, room.game.settings, room.people),
+      });
       this.#refresh(room);
       return;
     }
@@ -332,7 +344,10 @@ export class GuessCommands {
           await whisper(interaction, '只有房主可以改設定。');
           return;
         }
-        await whisper(interaction, '改了就會生效。', settingsRows(room.id, game.settings));
+        await interaction.reply({
+          flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+          components: settingsPanel(room.id, game.settings, room.people),
+        });
         return;
 
       case 'start':
@@ -343,7 +358,7 @@ export class GuessCommands {
         await interaction.deferUpdate();
         this.#touch(room, interaction);
         if (!(await this.#start(room))) {
-          await whisper(interaction, '這個題目目前抽不到東西，換一個題目再開始。');
+          await whisper(interaction, nothingToDraw(room.people, game.settings));
         }
         return;
 
@@ -468,8 +483,10 @@ export class GuessCommands {
       await whisper(interaction, '我在這個頻道沒有「傳送訊息」和「附加檔案」的權限，請換個頻道。');
       return;
     }
+    let people: readonly Person[];
     try {
-      if (this.#pool.load().length === 0) throw new Error('題庫是空的');
+      people = this.#pool.load();
+      if (people.length === 0) throw new Error('題庫是空的');
     } catch (err) {
       this.#log.error('題庫讀不到', { error: String(err) });
       await whisper(interaction, '題庫讀不到，現在不能玩。');
@@ -480,6 +497,7 @@ export class GuessCommands {
     const room: Room = {
       id: `${this.#now().toString(36)}${this.#count}`,
       channel,
+      people,
       game: new GuessGame(profileOf(member), this.#remembered.get(channel.id) ?? DEFAULT_SETTINGS),
       seats: new Map(),
       step: 0,
@@ -530,11 +548,11 @@ export class GuessCommands {
     try {
       const { settings } = room.game;
       this.#remembered.set(room.channel.id, settings);
-      room.deck = new Deck(this.#pool.load(), groupsOf(settings));
+      room.deck = new Deck(questionsFor(room.people, settings), groupsOf(settings));
       const question = await this.#take(room);
       if (room.closed) return true;
       if (!question) {
-        this.#log.warn('猜人名抽不到題', { pack: settings.pack });
+        this.#log.warn('猜人名抽不到題', { pack: settings.pack, depth: settings.depth });
         return false;
       }
       if (!room.game.start(question.person, this.#now())) {
@@ -545,6 +563,7 @@ export class GuessCommands {
         channel_id: room.channel.id,
         players: room.game.players.length,
         pack: settings.pack,
+        depth: settings.depth,
       });
       await this.#turnStarted(room, question);
       return true;

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import { createCanvas } from '@napi-rs/canvas';
+import { ComponentType } from 'discord.js';
 
 import { isCorrect } from '../src/guess/answer.ts';
 import {
@@ -23,7 +24,9 @@ import {
   applySetting,
   customId,
   parseId,
-  settingsRows,
+  nothingToDraw,
+  settingsNote,
+  settingsPanel,
   turnRows,
   type Row,
 } from '../src/guess/components.ts';
@@ -36,6 +39,7 @@ import {
   IDLE_SKIP_MS,
   MAX_PLAYERS,
   pointsFor,
+  questionsFor,
   verdictOf,
   type Settings,
   type Turn,
@@ -50,6 +54,7 @@ const person = (name: string, extra: Partial<Person> = {}): Person => ({
   work: '作品',
   imageUrl: '',
   group: 'anime',
+  depth: 1,
   ...extra,
 });
 const profile = (id: string) => ({ id, name: id, avatarUrl: '' });
@@ -75,22 +80,23 @@ describe('題庫', () => {
 
   test('VTuber 從網紅明星拆出來,名字後面的括號不顯示', () => {
     const people = toPeople(
-      '類別,名字,別名,作品或類型,圖片網址\n' +
-        '網紅明星,阿滴,,台灣 YouTuber,u\n' +
-        '網紅明星,兔田佩克拉,Pekora、佩克拉,VTuber／hololive,u\n' +
-        '動漫人物,孫悟空(七龍珠),悟空、孫悟空,七龍珠,u\n' +
-        '寶可夢,皮卡丘,Pikachu,寶可夢 第1代・電,u\n' +
-        '帕魯,棉悠悠,Lamball,幻獸帕魯・無,u\n' +
-        '不認識的類別,某人,,,u\n',
+      '類別,名字,別名,作品或類型,圖片網址,深度\n' +
+        '網紅明星,阿滴,,台灣 YouTuber,u,2\n' +
+        '網紅明星,兔田佩克拉,Pekora、佩克拉,VTuber／hololive,u,4\n' +
+        '動漫人物,孫悟空(七龍珠),悟空、孫悟空,七龍珠,u,1\n' +
+        '寶可夢,皮卡丘,Pikachu,寶可夢 第1代・電,u,\n' +
+        '帕魯,棉悠悠,Lamball,幻獸帕魯・無,u,9\n' +
+        '不認識的類別,某人,,,u,1\n',
     );
     assert.deepEqual(
-      people.map((p) => [p.name, p.group, p.aliases]),
+      people.map((p) => [p.name, p.group, p.aliases, p.depth]),
       [
-        ['阿滴', 'creator', []],
-        ['兔田佩克拉', 'vtuber', ['Pekora', '佩克拉']],
-        ['孫悟空', 'anime', ['悟空']],
-        ['皮卡丘', 'pokemon', ['Pikachu']],
-        ['棉悠悠', 'pal', ['Lamball']],
+        ['阿滴', 'creator', [], 2],
+        ['兔田佩克拉', 'vtuber', ['Pekora', '佩克拉'], 4],
+        ['孫悟空', 'anime', ['悟空'], 1],
+        // 沒標、標錯都當最冷門。
+        ['皮卡丘', 'pokemon', ['Pikachu'], 5],
+        ['棉悠悠', 'pal', ['Lamball'], 5],
       ],
     );
   });
@@ -107,6 +113,44 @@ describe('題庫', () => {
     const stars = drawn.filter((p) => p.group === 'star').length;
     assert.ok(stars > 160 && stars < 240, `400 題裡有 ${stars} 題明星`);
     assert.equal(new Set(drawn).size, 400, '同一場不重複');
+  });
+
+  test('只剩一兩題的分類按題數少抽,不會每一場都抽到同一題', () => {
+    const people = [
+      person('唯一', { group: 'creator' }),
+      ...Array.from({ length: 200 }, (_, i) => person(`食物${i}`, { group: 'food' })),
+    ];
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const hits = Array.from({ length: 1000 }, () =>
+      new Deck(people, ['creator', 'food'], random).draw(),
+    ).filter((p) => p?.name === '唯一').length;
+    assert.ok(hits > 5 && hits < 60, `1000 場的第一題有 ${hits} 次是同一個人`);
+  });
+
+  test('深度往下累積:選 3 會出 1、2、3', () => {
+    const people = ([1, 2, 3, 4, 5] as const).map((depth) => person(`深${depth}`, { depth }));
+    const names = (depth: Settings['depth']) =>
+      questionsFor(people, { ...DEFAULT_SETTINGS, depth }).map((p) => p.name);
+    assert.deepEqual(names(1), ['深1']);
+    assert.deepEqual(names(3), ['深1', '深2', '深3']);
+    assert.equal(names(5).length, 5);
+    assert.equal(DEFAULT_SETTINGS.depth, 2);
+  });
+
+  test('設定那句話:題數、這個深度沒有的分類、太淺時要調到幾', () => {
+    const people = [
+      person('魯夫'),
+      person('棉悠悠', { group: 'pal', depth: 4 }),
+      person('冷門', { depth: 5 }),
+    ];
+    const at = (extra: Partial<Settings>): Settings => ({ ...DEFAULT_SETTINGS, ...extra });
+    const custom = at({ pack: 'custom', groups: ['anime', 'pal'] });
+    assert.match(settingsNote(people, custom), /會出 1 題。\n這個深度沒有題目的分類：帕魯$/);
+    assert.match(settingsNote(people, { ...custom, depth: 5 }), /會出 3 題。$/);
+    assert.match(settingsNote(people, at({ pack: 'pal' })), /把深度調到 4 以上/);
+    assert.match(nothingToDraw(people, at({ pack: 'pal' })), /把深度調到 4 以上/);
+    assert.match(nothingToDraw(people, at({ pack: 'food' })), /換一個題目/);
   });
 
   test('只抽選到的分類;抽完重新洗牌;沒有人回 null', () => {
@@ -242,7 +286,7 @@ describe('題庫', () => {
       writeFileSync(join(dir, 'a.png'), createCanvas(80, 70).toBuffer('image/png'));
       writeFileSync(
         join(dir, '題庫.csv'),
-        '類別,名字,別名,作品或類型,圖片網址\n' +
+        '類別,名字,別名,作品或類型,圖片網址,深度\n' +
           '食物,臭豆腐,,台灣小吃,a.png\n食物,小籠包,,台灣小吃,沒有.png\n' +
           '寶可夢,皮卡丘,,寶可夢,https://example.com/a.png\n',
       );
@@ -596,9 +640,11 @@ describe('按鈕與選單', () => {
     s = applySetting(s, 'pack', ['custom']);
     s = applySetting(s, 'groups', ['star', 'anime', '亂寫']);
     s = applySetting(s, 'rounds', ['3']);
+    s = applySetting(s, 'depth', ['4']);
     const expected: Settings = {
       pack: 'custom',
       groups: ['star', 'anime'],
+      depth: 4,
       limit: { kind: 'tries', count: 10 },
       passes: 5,
       rounds: 3,
@@ -610,6 +656,7 @@ describe('按鈕與選單', () => {
       ['pack', 'x'],
       ['groups', 'x'],
       ['rounds', '0'],
+      ['depth', '6'],
     ] as const) {
       assert.deepEqual(applySetting(s, action, [value]), expected);
     }
@@ -624,7 +671,11 @@ describe('按鈕與選單', () => {
         for (const c of row.components) if ('custom_id' in c) assert.ok(c.custom_id.length <= 100);
       }
     };
-    check(settingsRows('m5abcdef99', { ...DEFAULT_SETTINGS, pack: 'custom' }));
+    // 設定是 Components V2:沒有五列的上限,改成整則最多 40 個元件。
+    const panel = settingsPanel('m5abcdef99', { ...DEFAULT_SETTINGS, pack: 'custom' }, []);
+    const rows = panel.filter((c) => c.type === ComponentType.ActionRow);
+    assert.equal(rows.length, 6);
+    for (const one of rows) check([one]);
     check(turnRows('m5abcdef99', game, turnOf(game)));
   });
 

@@ -31,7 +31,7 @@ const GROUPS: readonly Group[] = [
   {
     title: '🎮 遊戲',
     names: ['guess', 'game'],
-    note: '猜人名至少 2 人。房主可以選題目分類、倒數或次數、PASS 次數和回合數。',
+    note: '猜人名至少 2 人。房主可以選題目分類、深度 1～5（越小越有名）、倒數或次數、PASS 次數和回合數。',
   },
   { title: '👤 個人', names: ['profile', 'leaderboard', 'pet', 'bind', 'privacy', 'help'] },
   {

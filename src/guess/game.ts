@@ -5,7 +5,7 @@
 // 流程:等人 → 作答中 →(猜中 / 時間到 / 次數用完 / 棄權)→ 公布 → 下一位 … → 結束
 
 import { isCorrect } from './answer.ts';
-import { GROUP_LABEL, PACKS, type GroupId, type PackId, type Person } from './pool.ts';
+import { GROUP_LABEL, PACKS, type Depth, type GroupId, type PackId, type Person } from './pool.ts';
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 12;
@@ -26,6 +26,8 @@ export interface Settings {
   readonly pack: PackId;
   /** 只有 pack 是 custom 時才用;固定的混合包看 PACKS。 */
   readonly groups: readonly GroupId[];
+  /** 最深出到哪一級;比它淺的都會出。 */
+  readonly depth: Depth;
   readonly limit: Limit;
   /** 每個人整場可以免費換題幾次。 */
   readonly passes: number;
@@ -36,6 +38,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   pack: 'all',
   groups: PACKS.all.groups,
+  depth: 2,
   limit: { kind: 'time', seconds: 180 },
   passes: 1,
   rounds: 2,
@@ -43,6 +46,12 @@ export const DEFAULT_SETTINGS: Settings = {
 
 export function groupsOf(settings: Settings): readonly GroupId[] {
   return settings.pack === 'custom' ? settings.groups : PACKS[settings.pack].groups;
+}
+
+/** 這樣設定會出的題目。 */
+export function questionsFor(people: readonly Person[], settings: Settings): readonly Person[] {
+  const groups = new Set(groupsOf(settings));
+  return people.filter((p) => groups.has(p.group) && p.depth <= settings.depth);
 }
 
 /**

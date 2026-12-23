@@ -10,11 +10,12 @@ import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
 import { createCanvas } from '@napi-rs/canvas';
-import type {
-  ChatInputCommandInteraction,
-  Message,
-  MessageComponentInteraction,
-  ModalSubmitInteraction,
+import {
+  MessageFlags,
+  type ChatInputCommandInteraction,
+  type Message,
+  type MessageComponentInteraction,
+  type ModalSubmitInteraction,
 } from 'discord.js';
 
 import { GuessCommands } from '../src/guess/commands.ts';
@@ -28,8 +29,8 @@ const picture = createCanvas(80, 80).toDataURL('image/png');
 const poolPath = join(dir, 'pool.csv');
 writeFileSync(
   poolPath,
-  '類別,名字,別名,作品或類型,圖片網址\n' +
-    Array.from({ length: 9 }, (_, i) => `動漫人物,人物${i}號,,作品${i},"${picture}"`).join('\n'),
+  '類別,名字,別名,作品或類型,圖片網址,深度\n' +
+    Array.from({ length: 9 }, (_, i) => `動漫人物,人物${i}號,,作品${i},"${picture}",1`).join('\n'),
 );
 
 // 會慢慢回的圖片伺服器,重現「等圖的時候又有人按」。
@@ -46,11 +47,11 @@ after(() => {
 const slowPool = join(dir, 'slow.csv');
 writeFileSync(
   slowPool,
-  '類別,名字,別名,作品或類型,圖片網址\n' +
+  '類別,名字,別名,作品或類型,圖片網址,深度\n' +
     Array.from(
       { length: 9 },
       (_, i) =>
-        `動漫人物,人物${i}號,,作品${i},http://127.0.0.1:${(server.address() as AddressInfo).port}/${i}`,
+        `動漫人物,人物${i}號,,作品${i},http://127.0.0.1:${(server.address() as AddressInfo).port}/${i},1`,
     ).join('\n'),
 );
 
@@ -472,6 +473,50 @@ describe('猜人名的一場', () => {
     assert.match(w.lastWhisper('甲') ?? '', /抽不到東西/);
     assert.ok(w.idOf('start'));
     w.commands.destroyAll();
+  });
+
+  test('深度太淺沒有題目:告訴房主調到幾,調了就能開始', async () => {
+    const path = join(dir, 'deep.csv');
+    writeFileSync(
+      path,
+      `類別,名字,別名,作品或類型,圖片網址,深度\n帕魯,棉悠悠,,幻獸帕魯,"${picture}",4\n` +
+        `動漫人物,魯夫,,海賊王,"${picture}",1`,
+    );
+    const w = new World({ pool: path });
+    await w.slash('甲');
+    await w.press('乙', 'join');
+    await w.choose('甲', 'pack', 'pal');
+    await w.press('甲', 'start');
+    assert.match(w.lastWhisper('甲') ?? '', /深度 2 沒有題目，把深度調到 4/);
+    await w.choose('甲', 'depth', '4');
+    // 開著大廳時題庫檔不見了也不影響這一場。
+    rmSync(path);
+    await w.press('甲', 'settings');
+    assert.equal(
+      w.private.at(-1)?.body.flags,
+      MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+    );
+    await w.press('甲', 'start');
+    assert.ok(w.idOf('input'));
+    w.commands.destroyAll();
+  });
+
+  test('按了開始、還在等圖時不能改設定:題目已經照舊設定排好了', async () => {
+    slow.ms = 600;
+    const w = new World({ pool: slowPool });
+    try {
+      await w.slash('甲');
+      await w.press('乙', 'join');
+      const start = w.press('甲', 'start');
+      await sleep(50);
+      await w.choose('甲', 'depth', '5');
+      assert.match(w.lastWhisper('甲') ?? '', /現在不能改設定/);
+      await start;
+      await w.until('開始', () => /輪到你猜/.test(w.panel?.content ?? ''));
+    } finally {
+      slow.ms = 0;
+      w.commands.destroyAll();
+    }
   });
 
   test('題庫讀不到就說一聲,不會佔住頻道', async () => {
