@@ -5,7 +5,16 @@
 // 流程:等人 → 作答中 →(猜中 / 時間到 / 次數用完 / 棄權)→ 公布 → 下一位 … → 結束
 
 import { isCorrect } from './answer.ts';
-import { GROUP_LABEL, PACKS, type Depth, type GroupId, type PackId, type Person } from './pool.ts';
+import {
+  Deck,
+  GROUP_LABEL,
+  GROUP_SHARE,
+  PACKS,
+  type Depth,
+  type GroupId,
+  type PackId,
+  type Person,
+} from './pool.ts';
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 12;
@@ -52,6 +61,16 @@ export function groupsOf(settings: Settings): readonly GroupId[] {
 export function questionsFor(people: readonly Person[], settings: Settings): readonly Person[] {
   const groups = new Set(groupsOf(settings));
   return people.filter((p) => groups.has(p.group) && p.depth <= settings.depth);
+}
+
+/** 這場的題目堆。自訂是房主親手勾的,每個勾選都該一樣常出現;其他包照比例。 */
+export function deckFor(
+  people: readonly Person[],
+  settings: Settings,
+  random: () => number = Math.random,
+): Deck {
+  const shares = settings.pack === 'custom' ? null : GROUP_SHARE;
+  return new Deck(questionsFor(people, settings), groupsOf(settings), shares, random);
 }
 
 /**

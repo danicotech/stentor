@@ -33,6 +33,7 @@ import {
 import { voteFromText } from '../src/guess/commands.ts';
 import {
   categoryLabel,
+  deckFor,
   DEFAULT_SETTINGS,
   groupsOf,
   GuessGame,
@@ -50,7 +51,6 @@ import {
   Deck,
   GROUP_IDS,
   GROUP_SHARE,
-  PACKS,
   parseCsv,
   PoolFile,
   toPeople,
@@ -125,27 +125,49 @@ describe('題庫', () => {
     assert.equal(new Set(drawn).size, 400, '同一場不重複');
   });
 
-  test('混合包按比例抽:動漫與遊戲最多,日常物品不會蓋過人物', () => {
-    const people = GROUP_IDS.flatMap((group) =>
-      Array.from({ length: 200 }, (_, i) => person(`${group}${i}`, { group })),
-    );
-    let seed = 11;
-    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    const deck = new Deck(people, PACKS.all.groups, GROUP_SHARE, random);
-    const count = new Map<GroupId, number>();
-    // 抽到最大的分類也還沒見底為止,比例才不會被抽完的分類影響。
-    for (let i = 0; i < 800; i += 1) {
-      const { group } = deck.draw() as Person;
-      count.set(group, (count.get(group) ?? 0) + 1);
-    }
-    for (const group of GROUP_IDS) {
-      const percent = (count.get(group) ?? 0) / 8;
-      assert.ok(Math.abs(percent - GROUP_SHARE[group]) < 4, `${group} 出現 ${percent}%`);
-    }
-    assert.equal(
-      GROUP_IDS.reduce((sum, group) => sum + GROUP_SHARE[group], 0),
-      100,
-    );
+  describe('各分類出現的比例', () => {
+    /** 每次都開新的一場、只看第一題,量到的才是抽籤的機率,不受抽完的分類影響。 */
+    const percents = (sizes: Partial<Record<GroupId, number>>, settings: Partial<Settings>) => {
+      const people = GROUP_IDS.flatMap((group) =>
+        Array.from({ length: sizes[group] ?? 0 }, (_, i) => person(`${group}${i}`, { group })),
+      );
+      let seed = 11;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const count = new Map<GroupId, number>();
+      for (let i = 0; i < 5000; i += 1) {
+        const drawn = deckFor(people, { ...DEFAULT_SETTINGS, ...settings }, random).draw();
+        assert.ok(drawn);
+        count.set(drawn.group, (count.get(drawn.group) ?? 0) + 1);
+      }
+      return (group: GroupId) => (count.get(group) ?? 0) / 50;
+    };
+    const full = Object.fromEntries(GROUP_IDS.map((g) => [g, 40])) as Record<GroupId, number>;
+
+    test('混合包照 GROUP_SHARE,動漫最多、遊戲第二,日常物品不會蓋過人物', () => {
+      const percent = percents(full, { pack: 'all' });
+      for (const group of GROUP_IDS) {
+        const off = Math.abs(percent(group) - GROUP_SHARE[group]);
+        assert.ok(off < Math.min(2, GROUP_SHARE[group] / 2), `${group} 出現 ${percent(group)}%`);
+      }
+      const order = [...GROUP_IDS].sort((a, b) => percent(b) - percent(a));
+      assert.deepEqual(order.slice(0, 2), ['anime', 'game']);
+      assert.equal(
+        GROUP_IDS.reduce((sum, group) => sum + GROUP_SHARE[group], 0),
+        100,
+      );
+    });
+
+    test('混合包裡題數少的分類,比例再按題數減少', () => {
+      const percent = percents({ anime: 10, star: 40 }, { pack: 'all' });
+      const anime = GROUP_SHARE.anime * 10;
+      const expected = (anime * 100) / (anime + GROUP_SHARE.star * 40);
+      assert.ok(Math.abs(percent('anime') - expected) < 3, `動漫出現 ${percent('anime')}%`);
+    });
+
+    test('自訂的每個勾選一樣常出現', () => {
+      const percent = percents(full, { pack: 'custom', groups: ['anime', 'furniture'] });
+      assert.ok(Math.abs(percent('anime') - 50) < 3, `動漫出現 ${percent('anime')}%`);
+    });
   });
 
   test('只剩一兩題的分類按題數少抽,不會每一場都抽到同一題', () => {
