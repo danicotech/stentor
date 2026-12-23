@@ -329,7 +329,9 @@ export class GuessCommands {
         }
         await interaction.deferUpdate();
         this.#touch(room, interaction);
-        await this.#start(room);
+        if (!(await this.#start(room))) {
+          await whisper(interaction, '這個題目目前抽不到東西，換一個題目再開始。');
+        }
         return;
 
       case 'input':
@@ -505,18 +507,23 @@ export class GuessCommands {
     this.#refresh(room);
   }
 
-  async #start(room: Room): Promise<void> {
-    if (room.game.stage !== 'lobby' || room.switching) return;
+  /** 只有「抽不到題」回 false;重複按、已經關掉的都不用再跟房主說什麼。 */
+  async #start(room: Room): Promise<boolean> {
+    if (room.game.stage !== 'lobby' || room.switching) return true;
     room.switching = true;
     try {
       const { settings } = room.game;
       this.#remembered.set(room.channel.id, settings);
       room.deck = new Deck(this.#pool.load(), groupsOf(settings));
       const question = await this.#take(room);
-      if (room.closed) return;
-      if (!question || !room.game.start(question.person, this.#now())) {
+      if (room.closed) return true;
+      if (!question) {
+        this.#log.warn('猜人名抽不到題', { pack: settings.pack });
+        return false;
+      }
+      if (!room.game.start(question.person, this.#now())) {
         this.#log.warn('猜人名開不起來', { players: room.game.players.length });
-        return;
+        return true;
       }
       this.#log.info('猜人名開始', {
         channel_id: room.channel.id,
@@ -524,6 +531,7 @@ export class GuessCommands {
         pack: settings.pack,
       });
       await this.#turnStarted(room, question);
+      return true;
     } finally {
       room.switching = false;
     }
@@ -981,5 +989,9 @@ async function whisper(
   content: string,
   components: readonly Row[] = [],
 ): Promise<void> {
-  await interaction.reply({ content, components, flags: MessageFlags.Ephemeral });
+  const body = { content, components, flags: MessageFlags.Ephemeral } as const;
+  // 已經回應過(例如 deferUpdate)的互動不能再 reply。
+  await (interaction.deferred || interaction.replied
+    ? interaction.followUp(body)
+    : interaction.reply(body));
 }

@@ -130,7 +130,15 @@ class World {
       });
       return Promise.resolve({ id });
     };
+    // 跟 Discord 一樣:一個互動只能回應一次,之後要用 followUp。
+    const state = { deferred: false, replied: false };
     return {
+      get deferred() {
+        return state.deferred;
+      },
+      get replied() {
+        return state.replied;
+      },
       user: { id: user },
       channelId: 'ch',
       channel: this.channel,
@@ -139,11 +147,18 @@ class World {
       inCachedGuild: () => true,
       isStringSelectMenu: () => false,
       isButton: () => true,
-      reply: whisper,
+      reply: (body: Body | string) => {
+        if (state.deferred || state.replied) return Promise.reject(new Error('already replied'));
+        state.replied = true;
+        return whisper(body);
+      },
       followUp: (body: Body) =>
         this.expired ? Promise.reject(new Error('expired')) : whisper(body),
       editReply: whisper,
-      deferUpdate: () => this.#respond('deferUpdate'),
+      deferUpdate: () => {
+        state.deferred = true;
+        return this.#respond('deferUpdate');
+      },
       deferReply: () => Promise.resolve(),
       update: () => this.#respond('update'),
       deleteReply: (id: string) => {
@@ -173,9 +188,20 @@ class World {
   }
 
   async pressId(user: string, customId: string): Promise<void> {
+    // 不能用展開:deferred、replied 是即時的狀態。
+    await this.commands.handleComponent(
+      Object.assign(this.#base(user), { customId }) as unknown as MessageComponentInteraction,
+    );
+    await this.settle();
+  }
+
+  async choose(user: string, action: string, value: string): Promise<void> {
     await this.commands.handleComponent({
       ...this.#base(user),
-      customId,
+      isButton: () => false,
+      isStringSelectMenu: () => true,
+      values: [value],
+      customId: this.idOf('start').replace(':start:', `:${action}:`),
     } as unknown as MessageComponentInteraction);
     await this.settle();
   }
@@ -431,6 +457,17 @@ describe('猜人名的一場', () => {
     assert.match(w.lastWhisper('甲') ?? '', /已經結束/);
     await w.press('乙', 'again');
     assert.ok(w.idOf('join'));
+    w.commands.destroyAll();
+  });
+
+  test('選的題目抽不到東西:跟房主說,大廳還在', async () => {
+    const w = new World();
+    await w.slash('甲');
+    await w.press('乙', 'join');
+    await w.choose('甲', 'pack', 'food');
+    await w.press('甲', 'start');
+    assert.match(w.lastWhisper('甲') ?? '', /抽不到東西/);
+    assert.ok(w.idOf('start'));
     w.commands.destroyAll();
   });
 

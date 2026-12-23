@@ -1,9 +1,15 @@
 // 猜人名的規則:題庫、比對答案、輪替、計分、PASS、棄權、退出。
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
+import { createCanvas } from '@napi-rs/canvas';
+
 import { isCorrect } from '../src/guess/answer.ts';
+import { isWhole, loadArt, turnCard } from '../src/guess/cards.ts';
 import {
   applySetting,
   customId,
@@ -14,6 +20,7 @@ import {
 } from '../src/guess/components.ts';
 import { voteFromText } from '../src/guess/commands.ts';
 import {
+  categoryLabel,
   DEFAULT_SETTINGS,
   groupsOf,
   GuessGame,
@@ -24,7 +31,7 @@ import {
   type Settings,
   type Turn,
 } from '../src/guess/game.ts';
-import { Deck, GROUP_IDS, parseCsv, toPeople, type Person } from '../src/guess/pool.ts';
+import { Deck, GROUP_IDS, parseCsv, PoolFile, toPeople, type Person } from '../src/guess/pool.ts';
 
 const person = (name: string, extra: Partial<Person> = {}): Person => ({
   name,
@@ -97,10 +104,65 @@ describe('題庫', () => {
     assert.equal(new Deck([person('甲')], ['star']).draw(), null);
   });
 
-  test('混合包:真人與非人類合起來剛好是全部,而且不重疊', () => {
+  test('混合包:真人與非人類不重疊,加上工作剛好是全部', () => {
     const real = groupsOf({ ...DEFAULT_SETTINGS, pack: 'real' });
     const fictional = groupsOf({ ...DEFAULT_SETTINGS, pack: 'fictional' });
-    assert.deepEqual([...real, ...fictional].sort(), [...GROUP_IDS].sort());
+    assert.deepEqual([...real, ...fictional, 'job'].sort(), [...GROUP_IDS].sort());
+  });
+
+  test('給猜的人看的分類:混合題只說大類,只有一類時才說是哪一類', () => {
+    const label = (settings: Partial<Settings>) =>
+      categoryLabel({ ...DEFAULT_SETTINGS, ...settings });
+    assert.equal(label({ pack: 'all' }), '大混合');
+    assert.equal(label({ pack: 'fictional' }), '非人類');
+    assert.equal(label({ pack: 'object' }), '物品');
+    assert.equal(label({ pack: 'custom', groups: ['food', 'animal'] }), '自訂');
+    assert.equal(label({ pack: 'custom', groups: ['gaming'] }), '電玩器材');
+  });
+
+  test('混合題的作答畫面不會因為抽到哪一類而不同', async () => {
+    const draw = async (group: Person['group']) => {
+      const game = new GuessGame(profile('a'), { ...DEFAULT_SETTINGS, pack: 'fictional' });
+      game.join(profile('b'));
+      assert.ok(game.start(person('x', { group }), 0));
+      return turnCard(game, turnOf(game), 0);
+    };
+    assert.ok((await draw('food')).equals(await draw('pokemon')));
+  });
+
+  test('缺一截或中段壞掉的圖擋在解碼之前:解碼器會讓整個程式當掉', () => {
+    const canvas = createCanvas(80, 70);
+    canvas.getContext('2d').fillRect(5, 5, 40, 40);
+    for (const type of ['image/png', 'image/jpeg', 'image/webp'] as const) {
+      const whole = canvas.toBuffer(type as 'image/png');
+      assert.ok(isWhole(whole), type);
+      for (const keep of [0, 3, 12, 20, 60, whole.length - 3]) {
+        assert.equal(isWhole(whole.subarray(0, keep)), false, `${type} 只留 ${keep}`);
+      }
+    }
+    const broken = Buffer.from(canvas.toBuffer('image/png'));
+    broken.writeUInt8(broken.readUInt8(50) ^ 0xff, 50);
+    assert.equal(isWhole(broken), false);
+  });
+
+  test('題庫資料夾裡的圖:相對路徑以題庫檔為準,而且真的讀得到', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'guess-pool-'));
+    try {
+      writeFileSync(join(dir, 'a.png'), createCanvas(80, 70).toBuffer('image/png'));
+      writeFileSync(
+        join(dir, '題庫.csv'),
+        '類別,名字,別名,作品或類型,圖片網址\n' +
+          '食物,臭豆腐,,台灣小吃,a.png\n食物,小籠包,,台灣小吃,沒有.png\n' +
+          '寶可夢,皮卡丘,,寶可夢,https://example.com/a.png\n',
+      );
+      const [tofu, bao, pikachu] = new PoolFile(join(dir, '題庫.csv')).load();
+      const art = await loadArt(tofu?.imageUrl ?? '');
+      assert.deepEqual([art?.width, art?.height], [80, 70]);
+      assert.equal(await loadArt(bao?.imageUrl ?? ''), null);
+      assert.equal(pikachu?.imageUrl, 'https://example.com/a.png');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -145,6 +207,23 @@ describe('比對答案', () => {
     [person('草東沒有派對'), '他是草東沒有派對嗎', true],
     [person('IU'), '他是IU嗎', true],
     [person('迪亞波羅', { aliases: ['BOSS'] }), '他是BOSS嗎', false],
+    [person('警察', { group: 'job' }), '他是警察嗎？', true],
+    [person('警察', { group: 'job' }), '警察？', true],
+    [person('豬', { group: 'minecraft' }), '是豬嗎', true],
+    [person('西瓜', { group: 'food' }), '是一種水果嗎', false],
+    [person('西瓜', { group: 'food', work: '水果' }), '是水果嗎', false],
+    [person('西瓜', { group: 'food', work: '水果' }), '是一個西瓜嗎？', true],
+    [person('貓', { group: 'animal' }), '是貓科嗎', false],
+    [person('任天堂DS', { group: 'gaming', aliases: ['DS'] }), '是DS嗎', true],
+    [person('蘋果', { group: 'food' }), '是一顆蘋果嗎', true],
+    [person('蘋果', { group: 'food' }), '所以會是顆蘋果？', true],
+    [person('牛', { group: 'animal' }), '是頭牛嗎', true],
+    [person('筷子', { group: 'object' }), '是一雙筷子嗎', true],
+    [person('警察', { group: 'job' }), '他的工作是警察嗎', true],
+    [person('魚', { group: 'animal' }), '是人魚嗎', false],
+    [person('火', { group: 'minecraft' }), '會火嗎', false],
+    [person('Switch', { group: 'gaming', aliases: ['Nintendo Switch'] }), '是Nintendo嗎', false],
+    [person('Switch', { group: 'gaming', aliases: ['Nintendo Switch'] }), 'nintendoswitch', true],
   ] as const) {
     test(`${who.name} ← 「${text}」${expected ? '算對' : '不算'}`, () => {
       assert.equal(isCorrect(who, text), expected);

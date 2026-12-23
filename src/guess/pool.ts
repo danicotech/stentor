@@ -4,10 +4,26 @@
 // 這裡不複製一份:增刪人物只改那個檔,下一場遊戲就會讀到新的。
 
 import { readFileSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export type GroupId =
-  'creator' | 'vtuber' | 'star' | 'history' | 'fiction' | 'anime' | 'game' | 'pokemon' | 'pal';
+  | 'creator'
+  | 'vtuber'
+  | 'star'
+  | 'history'
+  | 'fiction'
+  | 'anime'
+  | 'game'
+  | 'pokemon'
+  | 'pal'
+  | 'minecraft'
+  | 'furniture'
+  | 'object'
+  | 'gaming'
+  | 'food'
+  | 'animal'
+  | 'job';
 
 export const GROUP_IDS: readonly GroupId[] = [
   'creator',
@@ -19,6 +35,13 @@ export const GROUP_IDS: readonly GroupId[] = [
   'game',
   'pokemon',
   'pal',
+  'minecraft',
+  'furniture',
+  'object',
+  'gaming',
+  'food',
+  'animal',
+  'job',
 ];
 
 export const GROUP_LABEL: Readonly<Record<GroupId, string>> = {
@@ -31,19 +54,69 @@ export const GROUP_LABEL: Readonly<Record<GroupId, string>> = {
   game: '遊戲角色',
   pokemon: '寶可夢',
   pal: '帕魯',
+  minecraft: '當個創世神',
+  furniture: '家具家電',
+  object: '生活用品',
+  gaming: '電玩器材',
+  food: '食物',
+  animal: '動物',
+  job: '工作',
 };
 
+/** 答案是普通名詞的分類:「是警察嗎？」「是豬嗎？」就是在猜答案,不是在問特徵。 */
+export const COMMON_NOUNS: ReadonlySet<GroupId> = new Set([
+  'minecraft',
+  'furniture',
+  'object',
+  'gaming',
+  'food',
+  'animal',
+  'job',
+]);
+
 /** 混合包。custom 的內容由房主勾選,其餘固定。 */
-export type PackId = 'all' | 'real' | 'fictional' | 'pokemon' | 'pal' | 'custom';
+export type PackId =
+  | 'all'
+  | 'real'
+  | 'fictional'
+  | 'pokemon'
+  | 'pal'
+  | 'minecraft'
+  | 'object'
+  | 'food'
+  | 'animal'
+  | 'job'
+  | 'custom';
 
 export const PACKS: Readonly<
   Record<PackId, { readonly label: string; readonly groups: readonly GroupId[] }>
 > = {
   all: { label: '大混合', groups: GROUP_IDS },
   real: { label: '真人', groups: ['creator', 'star', 'history'] },
-  fictional: { label: '非人類', groups: ['vtuber', 'fiction', 'anime', 'game', 'pokemon', 'pal'] },
+  fictional: {
+    label: '非人類',
+    groups: [
+      'vtuber',
+      'fiction',
+      'anime',
+      'game',
+      'pokemon',
+      'pal',
+      'minecraft',
+      'furniture',
+      'object',
+      'gaming',
+      'food',
+      'animal',
+    ],
+  },
   pokemon: { label: '寶可夢', groups: ['pokemon'] },
   pal: { label: '帕魯', groups: ['pal'] },
+  minecraft: { label: '當個創世神', groups: ['minecraft'] },
+  object: { label: '物品', groups: ['furniture', 'object', 'gaming'] },
+  food: { label: '食物', groups: ['food'] },
+  animal: { label: '動物', groups: ['animal'] },
+  job: { label: '工作', groups: ['job'] },
   custom: { label: '自訂', groups: GROUP_IDS },
 };
 
@@ -60,6 +133,7 @@ export interface Person {
   readonly name: string;
   readonly aliases: readonly string[];
   readonly work: string;
+  /** http(s) 網址;題庫資料夾裡的圖由 PoolFile 換成 file: 網址。 */
   readonly imageUrl: string;
   readonly group: GroupId;
 }
@@ -111,6 +185,13 @@ const CATEGORY_GROUP: Readonly<Record<string, GroupId>> = {
   遊戲角色: 'game',
   寶可夢: 'pokemon',
   帕魯: 'pal',
+  當個創世神: 'minecraft',
+  家具家電: 'furniture',
+  生活用品: 'object',
+  電玩器材: 'gaming',
+  食物: 'food',
+  動物: 'animal',
+  工作: 'job',
 };
 
 export function toPeople(text: string): Person[] {
@@ -168,7 +249,12 @@ export class PoolFile {
   load(): readonly Person[] {
     const stamp = statSync(this.#path).mtimeMs;
     if (stamp !== this.#stamp) {
-      this.#people = toPeople(readFileSync(this.#path, 'utf8'));
+      const folder = dirname(this.#path);
+      this.#people = toPeople(readFileSync(this.#path, 'utf8')).map((person) =>
+        person.imageUrl === '' || /^[a-z][a-z0-9+.-]+:/i.test(person.imageUrl)
+          ? person
+          : { ...person, imageUrl: pathToFileURL(resolve(folder, person.imageUrl)).href },
+      );
       this.#stamp = stamp;
     }
     return this.#people;

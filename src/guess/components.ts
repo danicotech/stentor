@@ -152,9 +152,14 @@ export function confirmRow(action: 'forfeit-yes' | 'leave-yes' | 'end', id: stri
 const PACK_HINT: Readonly<Record<PackId, string>> = {
   all: '所有分類都有',
   real: 'YouTuber、實況主、明星、歷史人物',
-  fictional: '動漫、遊戲、寶可夢、帕魯、小說影視、VTuber',
+  fictional: '動漫、遊戲、寶可夢、影視、VTuber、物品、食物、動物',
   pokemon: '全國圖鑑全部的寶可夢',
   pal: '《幻獸帕魯》全部的帕魯',
+  minecraft: 'Minecraft 的生物、物品、方塊與地形',
+  object: '家具家電、生活用品、電玩器材',
+  food: '台灣小吃、原住民料理、各國美食、蔬果飲料',
+  animal: '寵物、野生動物、海洋生物、昆蟲、恐龍',
+  job: '各行各業的職業',
   custom: '自己勾選分類',
 };
 
@@ -285,7 +290,7 @@ export function answerModal(id: string, seq: number): APIModalInteractionRespons
             custom_id: ANSWER_FIELD,
             label: '發問，或直接輸入你猜的名字',
             style: TextInputStyle.Short,
-            placeholder: '他是男生嗎？（猜名字只打名字最準）',
+            placeholder: '是活的嗎？（猜答案只打名字最準）',
             required: true,
             max_length: 60,
           },

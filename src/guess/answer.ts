@@ -3,7 +3,7 @@
 // 玩家是用打字的,所以寬鬆比嚴格重要:大小寫、空白、間隔號、全形半形、
 // 平假名片假名都不計較;「他是貝吉塔嗎?」這種整句也算猜中。
 
-import type { Person } from './pool.ts';
+import { COMMON_NOUNS, type Person } from './pool.ts';
 
 export function normalize(text: string): string {
   return text
@@ -26,6 +26,8 @@ export function acceptedAnswers(person: Person): ReadonlySet<string> {
   const accepted = new Set<string>();
   for (const [index, text] of [person.name, ...person.aliases].entries()) {
     accepted.add(normalize(text));
+    // 拆開是為了外國人名;「Nintendo Switch」只答 Nintendo 是在問廠牌。
+    if (COMMON_NOUNS.has(person.group)) continue;
     for (const part of segments(text, index === 0 ? 3 : 4)) accepted.add(part);
   }
   accepted.delete('');
@@ -42,11 +44,21 @@ const LEAD = (
 ).split(' ');
 const TAIL = '對不對 是不是 對吧 對嗎 沒錯 嗎 吗 吧 呢 啊 喔 哦 嘛 啦 了'.split(' ');
 
+/** 物品的問法多了量詞:「是一顆蘋果嗎」「是隻牛嗎」。 */
+const MEASURE = '個位隻種台把張條碗杯顆頭匹支枝雙輛本';
+const NOUN_LEAD: readonly string[] = [
+  // 「是人魚嗎」不是在猜魚、「會火嗎」不是在猜火。
+  ...LEAD.filter((lead) => lead !== '人' && lead !== '會'),
+  ...[...(MEASURE + '名道塊片朵根盒瓶罐包件座棟艘架部套盤盞棵粒份串面頂')].map((m) => `一${m}`),
+  ...MEASURE,
+  ...'會是 的工作是 的職業是 工作是 職業是'.split(' '),
+];
+
 /** 一層一層去掉前後的框,每一種去法都留著:「草東沒有派對嗎」不能只看去掉「對嗎」的結果。 */
-function unframed(guess: string): ReadonlySet<string> {
+function unframed(guess: string, leads: readonly string[]): ReadonlySet<string> {
   const bodies = new Set([guess]);
   for (const body of bodies) {
-    for (const lead of LEAD) if (body.startsWith(lead)) bodies.add(body.slice(lead.length));
+    for (const lead of leads) if (body.startsWith(lead)) bodies.add(body.slice(lead.length));
     for (const tail of TAIL) if (body.endsWith(tail)) bodies.add(body.slice(0, -tail.length));
   }
   bodies.delete('');
@@ -88,11 +100,14 @@ export function isCorrect(person: Person, text: string): boolean {
   const guess = normalize(text);
   if (guess === '') return false;
   const accepted = acceptedAnswers(person);
-  if (accepted.has(guess)) return !(EVERYDAY.has(guess) && /[?？]\s*$/.test(text));
+  const noun = COMMON_NOUNS.has(person.group);
+  if (accepted.has(guess)) return noun || !(EVERYDAY.has(guess) && /[?？]\s*$/.test(text));
   const name = normalize(person.name);
-  for (const body of unframed(guess)) {
+  for (const body of unframed(guess, noun ? NOUN_LEAD : LEAD)) {
     if (withoutWork(person, body).some((rest) => accepted.has(rest))) return true;
-    if (EVERYDAY.has(body) || !accepted.has(body)) continue;
+    if (!accepted.has(body)) continue;
+    if (noun) return true;
+    if (EVERYDAY.has(body)) continue;
     // 英文藝名常常很短(IU、BTS),是本名就收;別名太短容易和一般的字撞在一起。
     if (body.length >= (isLatin(body) && body !== name ? 4 : 2)) return true;
   }

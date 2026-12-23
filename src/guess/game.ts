@@ -5,7 +5,7 @@
 // 流程:等人 → 作答中 →(猜中 / 時間到 / 次數用完 / 棄權)→ 公布 → 下一位 … → 結束
 
 import { isCorrect } from './answer.ts';
-import { PACKS, type GroupId, type PackId, type Person } from './pool.ts';
+import { GROUP_LABEL, PACKS, type GroupId, type PackId, type Person } from './pool.ts';
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 12;
@@ -43,6 +43,17 @@ export const DEFAULT_SETTINGS: Settings = {
 
 export function groupsOf(settings: Settings): readonly GroupId[] {
   return settings.pack === 'custom' ? settings.groups : PACKS[settings.pack].groups;
+}
+
+/**
+ * 給猜的人看的分類:只說房主選了什麼,不說這題抽到哪一類。
+ * 混合題顯示「食物」等於直接給提示;只有一類時大家本來就知道。
+ */
+export function categoryLabel(settings: Settings): string {
+  const [only, ...rest] = groupsOf(settings);
+  return settings.pack === 'custom' && only && rest.length === 0
+    ? GROUP_LABEL[only]
+    : PACKS[settings.pack].label;
 }
 
 export function limitLabel(limit: Limit): string {

@@ -3,6 +3,9 @@
 // 沿用音樂卡片的星空底與畫圖工具(music/card-draw.ts),不另外發明一套風格。
 // 輸入是純資料,輸出是 WebP;不認識 Discord,也不知道誰能看哪一張。
 
+import { readFile } from 'node:fs/promises';
+import { crc32 } from 'node:zlib';
+
 import { createCanvas, loadImage, type Canvas, type Image } from '@napi-rs/canvas';
 
 import {
@@ -22,6 +25,7 @@ import {
 } from '../music/card-draw.ts';
 import { avatarFor, ensureFonts } from '../music/card.ts';
 import {
+  categoryLabel,
   groupsOf,
   limitLabel,
   MAX_PLAYERS,
@@ -33,7 +37,7 @@ import {
   type Turn,
   type Verdict,
 } from './game.ts';
-import { GROUP_LABEL, PACKS } from './pool.ts';
+import { GROUP_IDS, GROUP_LABEL, PACKS, type GroupId, type PackId } from './pool.ts';
 
 const W = 1200;
 const H = 675;
@@ -55,17 +59,49 @@ const IMAGE_MAX_W = 1200;
 const IMAGE_MAX_H = 900;
 
 /**
+ * 圖檔有沒有缺一截。解碼器讀到寫一半的圖會讓整個 process 段錯誤,try/catch 接不到,
+ * 所以要在解碼前擋下來。認不出的格式放行。
+ */
+export function isWhole(bytes: Buffer): boolean {
+  const size = bytes.length;
+  if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+    let at = 8;
+    while (at + 12 <= size) {
+      const end = at + 8 + bytes.readUInt32BE(at);
+      if (end + 4 > size) return false;
+      if (crc32(bytes.subarray(at + 4, end)) !== bytes.readUInt32BE(end)) return false;
+      if (bytes.toString('latin1', at + 4, at + 8) === 'IEND') return true;
+      at = end + 4;
+    }
+    return false;
+  }
+  const head = bytes.toString('latin1', 0, 4);
+  if (head === 'RIFF') return size >= 12 && bytes.readUInt32LE(4) + 8 <= size;
+  if (head === 'GIF8') return bytes.lastIndexOf(0x3b) >= size - 64;
+  // 有些 JPEG 在結尾記號後面還有別的資料,所以只看尾段。
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    return bytes.subarray(Math.max(2, size - 1024)).lastIndexOf(Buffer.from([0xff, 0xd9])) >= 0;
+  }
+  return size >= 4 && !'\x89PNG'.startsWith(head);
+}
+
+async function download(url: string): Promise<Buffer | null> {
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+    headers: { 'user-agent': 'stentor' },
+  });
+  return res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+}
+
+/**
  * 抓題目的圖並縮小。題庫裡有兩千多像素的立繪,原尺寸留在記憶體裡沒有意義。
  * 抓不到回 null,由呼叫端換一題。
  */
 export async function loadArt(url: string): Promise<Canvas | null> {
   try {
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
-      headers: { 'user-agent': 'stentor' },
-    });
-    if (!res.ok) return null;
-    const image = await loadImage(Buffer.from(await res.arrayBuffer()));
+    const bytes = url.startsWith('file:') ? await readFile(new URL(url)) : await download(url);
+    if (!bytes || !isWhole(bytes)) return null;
+    const image = await loadImage(bytes);
     if (image.width < 60 || image.height < 60) return null;
     const scale = Math.min(1, IMAGE_MAX_W / image.width, IMAGE_MAX_H / image.height);
     const canvas = createCanvas(Math.round(image.width * scale), Math.round(image.height * scale));
@@ -317,9 +353,16 @@ export async function lobbyCard(game: GuessGame): Promise<Buffer> {
     text(ctx, value, 454, y, 26, PALETTE.white, { align: 'right' });
   });
   ctx.font = `20px ${FONT_TEXT}`;
-  const groups = groupsOf(settings)
-    .map((g) => GROUP_LABEL[g])
-    .join('、');
+  const chosen = groupsOf(settings);
+  // 全部列出來會超過三行。
+  const names = (list: readonly GroupId[]) => list.map((g) => GROUP_LABEL[g]).join('、');
+  const left = GROUP_IDS.filter((g) => !chosen.includes(g));
+  const groups =
+    left.length === 0
+      ? `全部 ${chosen.length} 種分類`
+      : left.length < 6
+        ? `${chosen.length} 種分類，不含：${names(left)}`
+        : names(chosen);
   wrapLines(ctx, groups, 400, 3).forEach((line, i) => {
     text(ctx, line, 80, 494 + i * 30, 20, PALETTE.aqua, { light: true });
   });
@@ -352,6 +395,21 @@ const VERDICTS: Readonly<Record<Verdict, readonly [string, string]>> = {
   split: ['意見不同', PALETTE.amber],
 };
 const VISIBLE_ENTRIES = 4;
+
+/** 還沒人發問時的示範。跟著房主選的大類走,不能跟著這題抽到的分類走。 */
+const EXAMPLES: Readonly<Record<PackId, string>> = {
+  all: '例如「是活的嗎？」「真的存在嗎？」',
+  real: '例如「他是男生嗎？」「他是台灣人嗎？」',
+  fictional: '例如「是活的嗎？」「是動畫角色嗎？」',
+  pokemon: '例如「是火屬性嗎？」「會進化嗎？」',
+  pal: '例如「可以騎嗎？」「是火屬性嗎？」',
+  minecraft: '例如「是生物嗎？」「可以合成嗎？」',
+  object: '例如「家裡會有嗎？」「要插電嗎？」',
+  food: '例如「是甜的嗎？」「是台灣的嗎？」',
+  animal: '例如「會飛嗎？」「比人大嗎？」',
+  job: '例如「要穿制服嗎？」「在戶外工作嗎？」',
+  custom: '例如「是活的嗎？」「真的存在嗎？」',
+};
 
 function scoreboard(ctx: Ctx, game: GuessGame, avatars: Avatars, currentId: string): void {
   panel(ctx, 470, 490, 690, 145);
@@ -395,7 +453,7 @@ export async function turnCard(game: GuessGame, turn: Turn, now: number): Promis
   text(ctx, player.name, 240, 326, 44, PALETTE.white, { align: 'center', max: 340 });
   text(ctx, '只有這位不知道答案', 240, 372, 22, PALETTE.sky300, { align: 'center', light: true });
 
-  const category = GROUP_LABEL[turn.person.group];
+  const category = categoryLabel(game.settings);
   const passes = `PASS ${player.passesLeft}`;
   const width = pillWidth(ctx, category, 22) + 10 + pillWidth(ctx, passes, 22);
   const left = 240 - width / 2;
@@ -429,7 +487,7 @@ export async function turnCard(game: GuessGame, turn: Turn, now: number): Promis
   });
   if (turn.entries.length === 0) {
     text(ctx, '還沒有人發問', 815, 240, 32, PALETTE.sky300, { align: 'center' });
-    text(ctx, '例如「他是男生嗎？」「他是動畫角色嗎？」', 815, 290, 22, PALETTE.sky300, {
+    text(ctx, EXAMPLES[game.settings.pack], 815, 290, 22, PALETTE.sky300, {
       align: 'center',
       light: true,
     });
