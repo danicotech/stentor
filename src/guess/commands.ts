@@ -66,7 +66,7 @@ import {
   type Turn,
 } from './game.ts';
 import { lookFor, type LookId } from './looks.ts';
-import { Deck, personLabel, PoolFile, type Person } from './pool.ts';
+import { Deck, GROUP_SHARE, personLabel, PoolFile, type Person } from './pool.ts';
 
 export const GUESS_COMMAND: RESTPostAPIApplicationCommandsJSONBody = {
   name: 'guess',
@@ -548,7 +548,12 @@ export class GuessCommands {
     try {
       const { settings } = room.game;
       this.#remembered.set(room.channel.id, settings);
-      room.deck = new Deck(questionsFor(room.people, settings), groupsOf(settings));
+      // 自訂是房主親手勾的,每個勾選都該一樣常出現。
+      room.deck = new Deck(
+        questionsFor(room.people, settings),
+        groupsOf(settings),
+        settings.pack === 'custom' ? null : GROUP_SHARE,
+      );
       const question = await this.#take(room);
       if (room.closed) return true;
       if (!question) {

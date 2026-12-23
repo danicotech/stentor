@@ -46,7 +46,17 @@ import {
   type EndReason,
 } from '../src/guess/game.ts';
 import { LOOK_IDS, lookFor, type LookId } from '../src/guess/looks.ts';
-import { Deck, GROUP_IDS, parseCsv, PoolFile, toPeople, type Person } from '../src/guess/pool.ts';
+import {
+  Deck,
+  GROUP_IDS,
+  GROUP_SHARE,
+  PACKS,
+  parseCsv,
+  PoolFile,
+  toPeople,
+  type GroupId,
+  type Person,
+} from '../src/guess/pool.ts';
 
 const person = (name: string, extra: Partial<Person> = {}): Person => ({
   name,
@@ -108,11 +118,34 @@ describe('題庫', () => {
     ];
     let seed = 1;
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    const deck = new Deck(people, ['anime', 'star'], random);
+    const deck = new Deck(people, ['anime', 'star'], null, random);
     const drawn = Array.from({ length: 400 }, () => deck.draw() as Person);
     const stars = drawn.filter((p) => p.group === 'star').length;
     assert.ok(stars > 160 && stars < 240, `400 題裡有 ${stars} 題明星`);
     assert.equal(new Set(drawn).size, 400, '同一場不重複');
+  });
+
+  test('混合包按比例抽:動漫與遊戲最多,日常物品不會蓋過人物', () => {
+    const people = GROUP_IDS.flatMap((group) =>
+      Array.from({ length: 200 }, (_, i) => person(`${group}${i}`, { group })),
+    );
+    let seed = 11;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const deck = new Deck(people, PACKS.all.groups, GROUP_SHARE, random);
+    const count = new Map<GroupId, number>();
+    // 抽到最大的分類也還沒見底為止,比例才不會被抽完的分類影響。
+    for (let i = 0; i < 800; i += 1) {
+      const { group } = deck.draw() as Person;
+      count.set(group, (count.get(group) ?? 0) + 1);
+    }
+    for (const group of GROUP_IDS) {
+      const percent = (count.get(group) ?? 0) / 8;
+      assert.ok(Math.abs(percent - GROUP_SHARE[group]) < 4, `${group} 出現 ${percent}%`);
+    }
+    assert.equal(
+      GROUP_IDS.reduce((sum, group) => sum + GROUP_SHARE[group], 0),
+      100,
+    );
   });
 
   test('只剩一兩題的分類按題數少抽,不會每一場都抽到同一題', () => {
@@ -123,7 +156,7 @@ describe('題庫', () => {
     let seed = 7;
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const hits = Array.from({ length: 1000 }, () =>
-      new Deck(people, ['creator', 'food'], random).draw(),
+      new Deck(people, ['creator', 'food'], null, random).draw(),
     ).filter((p) => p?.name === '唯一').length;
     assert.ok(hits > 5 && hits < 60, `1000 場的第一題有 ${hits} 次是同一個人`);
   });

@@ -63,6 +63,29 @@ export const GROUP_LABEL: Readonly<Record<GroupId, string>> = {
   job: '工作',
 };
 
+/**
+ * 混合包裡各類出現的比例,加起來是 100。
+ * 平均抽的話,日常物品、食物、動物、工作合起來會佔一半,不像在猜人名。
+ */
+export const GROUP_SHARE: Readonly<Record<GroupId, number>> = {
+  anime: 18,
+  game: 14,
+  star: 11,
+  fiction: 11,
+  history: 10,
+  creator: 7,
+  pokemon: 6,
+  food: 4,
+  animal: 4,
+  vtuber: 3,
+  job: 3,
+  minecraft: 3,
+  pal: 2,
+  object: 2,
+  furniture: 1,
+  gaming: 1,
+};
+
 /** 答案是普通名詞的分類:「是警察嗎？」「是豬嗎？」就是在猜答案,不是在問特徵。 */
 export const COMMON_NOUNS: ReadonlySet<GroupId> = new Set([
   'minecraft',
@@ -274,28 +297,35 @@ export class PoolFile {
 
 export type Random = () => number;
 
-/** 題數到這裡就跟其他分類一樣常出現。 */
+/** 題數到這裡才會用足該分類的比例。 */
 const FULL_WEIGHT = 40;
 
 /**
  * 一場遊戲的牌堆。
  *
  * 先抽分類、再抽人:動漫與遊戲佔了題庫七成,直接對全部人物隨機的話,
- * 大混合幾乎抽不到其他類。同一場不重複,全部抽完才重新洗。
+ * 大混合幾乎抽不到其他類。沒給 shares 就各類平均。同一場不重複,全部抽完才重新洗。
  *
  * 題目太少的分類(調淺時可能只剩一兩題)按題數降低機率,不然每一場都會抽到同一題。
  */
 export class Deck {
   readonly #groups: ReadonlyMap<GroupId, readonly Person[]>;
   readonly #random: Random;
+  readonly #shares: Readonly<Record<GroupId, number>> | null;
   #left = new Map<GroupId, Person[]>();
 
-  constructor(people: readonly Person[], groups: readonly GroupId[], random: Random = Math.random) {
+  constructor(
+    people: readonly Person[],
+    groups: readonly GroupId[],
+    shares: Readonly<Record<GroupId, number>> | null = null,
+    random: Random = Math.random,
+  ) {
     this.#groups = new Map(
       [...new Set(groups)]
         .map((g) => [g, people.filter((p) => p.group === g)] as const)
         .filter(([, list]) => list.length > 0),
     );
+    this.#shares = shares;
     this.#random = random;
   }
 
@@ -312,9 +342,10 @@ export class Deck {
   }
 
   #pickGroup(): GroupId {
-    const weights = [...this.#left.keys()].map(
-      (g) => [g, Math.min(this.#groups.get(g)?.length ?? 0, FULL_WEIGHT)] as const,
-    );
+    const weights = [...this.#left.keys()].map((g) => {
+      const size = Math.min(this.#groups.get(g)?.length ?? 0, FULL_WEIGHT);
+      return [g, size * (this.#shares?.[g] ?? 1)] as const;
+    });
     let at = this.#random() * weights.reduce((sum, [, w]) => sum + w, 0);
     for (const [group, weight] of weights) {
       at -= weight;
