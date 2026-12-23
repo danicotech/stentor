@@ -10,7 +10,7 @@
 // 用法:pnpm commands:register
 
 import { REST, Routes } from 'discord.js';
-import type { RESTPostAPIApplicationCommandsJSONBody } from 'discord.js';
+import type { APIApplicationCommand, RESTPostAPIApplicationCommandsJSONBody } from 'discord.js';
 
 import type { ActivityBackend } from '../activity/backend.ts';
 import type { Config } from '../config/env.ts';
@@ -25,6 +25,11 @@ export interface CollectResult {
   readonly problems: readonly string[];
 }
 
+/** 不必問活動服務就知道的指令。音樂與猜人名不在路由表裡(gateway 直接攔),但一樣要註冊。 */
+export function builtinCommands(): readonly RESTPostAPIApplicationCommandsJSONBody[] {
+  return [...platformCommands(), ...musicCommands(), GUESS_COMMAND];
+}
+
 /**
  * 收集全部指令並檢查一致性。純函式化到能測的程度:
  * 傳進來的 activity 只要有 describeCommands 就行。
@@ -34,12 +39,7 @@ export async function collectCommands(
   activity: Pick<ActivityBackend, 'describeCommands'>,
   log: Logger,
 ): Promise<CollectResult> {
-  // 音樂與猜人名的指令不在路由表裡(gateway 直接攔),但一樣要註冊到 Discord。
-  const commands: RESTPostAPIApplicationCommandsJSONBody[] = [
-    ...platformCommands(),
-    ...musicCommands(),
-    GUESS_COMMAND,
-  ];
+  const commands: RESTPostAPIApplicationCommandsJSONBody[] = [...builtinCommands()];
   const problems: string[] = [];
 
   for (const route of registry.activityRoutes()) {
@@ -77,20 +77,22 @@ export async function collectCommands(
   return { commands, problems };
 }
 
+/** 回傳指令名 → Discord 給的 id。 */
 export async function registerCommands(
   config: Config,
   commands: readonly RESTPostAPIApplicationCommandsJSONBody[],
   log: Logger,
-): Promise<void> {
+): Promise<ReadonlyMap<string, string>> {
   const rest = new REST({ version: '10' }).setToken(config.discordToken);
   const route = config.discordDevGuildId
     ? Routes.applicationGuildCommands(config.discordApplicationId, config.discordDevGuildId)
     : Routes.applicationCommands(config.discordApplicationId);
 
-  await rest.put(route, { body: commands });
+  const registered = (await rest.put(route, { body: commands })) as APIApplicationCommand[];
   log.info('指令已註冊', {
     count: commands.length,
     scope: config.discordDevGuildId ? `guild:${config.discordDevGuildId}` : 'global',
     names: commands.map((c) => c.name),
   });
+  return new Map(registered.map((c) => [c.name, c.id]));
 }

@@ -20,7 +20,8 @@ import { VoiceRecorder } from './activitylog/voice.ts';
 import { MessageRecorder } from './activitylog/messages.ts';
 import { AnnouncementDispatcher } from './consumers/announcements.ts';
 import { AnnouncementPuller } from './consumers/puller.ts';
-import { collectCommands, registerCommands } from './commands/register.ts';
+import { builtinCommands, collectCommands, registerCommands } from './commands/register.ts';
+import type { HelpCatalog } from './commands/help.ts';
 import { GuessCommands } from './guess/commands.ts';
 import { YtDlp } from './music/ytdlp.ts';
 import { MusicManager } from './music/manager.ts';
@@ -79,7 +80,17 @@ async function main(): Promise<void> {
     webBaseUrl: config.webBaseUrl,
     log,
   });
-  const musicCommands = new MusicCommands({ manager: musicManager, playlists, log });
+  let help: HelpCatalog = {
+    commands: builtinCommands(),
+    ids: new Map(),
+    typing: config.musicPrefixEnabled,
+  };
+  const musicCommands = new MusicCommands({
+    manager: musicManager,
+    playlists,
+    help: () => help,
+    log,
+  });
 
   // 猜人名:一場遊戲的狀態也只活在這個 process 裡,不碰點數、不進 hestia。
   const guess = new GuessCommands({ log });
@@ -132,7 +143,13 @@ async function main(): Promise<void> {
   const collected = await collectCommands(registry, activity, log);
   for (const problem of collected.problems) log.error('指令註冊檢查', { problem });
   if (collected.problems.length === 0) {
-    await registerCommands(config, collected.commands, log);
+    help = { ...help, commands: collected.commands };
+    // 註冊失敗時 Discord 上還留著上一次的指令,照樣能用,不值得讓整個 Bot 停掉。
+    try {
+      help = { ...help, ids: await registerCommands(config, collected.commands, log) };
+    } catch (err) {
+      log.error('指令註冊失敗,沿用上次註冊的', { error: String(err) });
+    }
   } else {
     log.error('指令有問題,這輪不註冊(避免蓋掉線上正確的定義)');
   }

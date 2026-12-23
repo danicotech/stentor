@@ -21,6 +21,7 @@ import {
   type VoiceBasedChannel,
 } from 'discord.js';
 
+import { helpEmbed, type HelpCatalog } from '../commands/help.ts';
 import type { Logger } from '../shared/log.ts';
 import { CARD_CHOICES, cardChoiceLabel, isCardChoice } from './card.ts';
 import {
@@ -155,7 +156,7 @@ export function musicCommands(): readonly RESTPostAPIApplicationCommandsJSONBody
     { name: 'np', description: '現在在播什麼' },
     { name: 'clear', description: '清空佇列(正在播的那首不動)' },
     { name: 'restart', description: '這一首從頭再播' },
-    { name: 'help', description: '音樂指令一覽(含 ! 快速指令)' },
+    { name: 'help', description: '指令一覽:點數、遊戲、個人、音樂、歌單' },
     PLAYLIST_COMMAND,
     {
       name: 'card',
@@ -237,17 +238,21 @@ interface Outcome {
 export interface MusicCommandsDeps {
   readonly manager: MusicManager;
   readonly playlists: PlaylistCommands;
+  /** `/help` 要列的全部指令。每次現查:活動的指令與 id 要登入後才拿得到。 */
+  readonly help: () => HelpCatalog;
   readonly log: Logger;
 }
 
 export class MusicCommands {
   readonly #manager: MusicManager;
   readonly #playlists: PlaylistCommands;
+  readonly #help: () => HelpCatalog;
   readonly #log: Logger;
 
   constructor(deps: MusicCommandsDeps) {
     this.#manager = deps.manager;
     this.#playlists = deps.playlists;
+    this.#help = deps.help;
     this.#log = deps.log.child({ component: 'music-commands' });
   }
 
@@ -264,7 +269,7 @@ export class MusicCommands {
     const member = interaction.member;
     if (!interaction.inCachedGuild() || !member || !('voice' in member)) {
       await interaction.reply({
-        embeds: [errorEmbed('音樂指令只能在伺服器裡用。')],
+        embeds: [errorEmbed('這個指令只能在伺服器裡用。')],
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -598,7 +603,10 @@ export class MusicCommands {
           await this.#card(ctx, args);
           return;
         case 'help':
-          await ctx.reply(helpEmbed(), { ephemeral: true });
+          await ctx.reply(
+            { color: COLOR.neutral, ...helpEmbed(this.#help(), aliasesOf) },
+            { ephemeral: true },
+          );
           return;
         case 'playlist':
           await this.#playlists.run(ctx, args);
@@ -862,39 +870,11 @@ export class MusicCommands {
   }
 }
 
-/** 指令一覽。前綴指令的別名直接從 ALIASES 反查,不另外維護一份清單。 */
-export function helpEmbed(): APIEmbed {
-  const aliasesOf = (name: CommandName): string =>
-    Object.entries(ALIASES)
-      .filter(([, target]) => target === name)
-      .map(([alias]) => `\`${PREFIX}${alias}\``)
-      .join(' ');
-  const rows: ReadonlyArray<readonly [CommandName, string]> = [
-    ['play', '點歌:網址、YouTube 清單或關鍵字;不帶參數 = 接著上次的繼續播'],
-    ['skip', '下一首'],
-    ['prev', '上一首'],
-    ['pause', '暫停 / 繼續'],
-    ['stop', '停止並離開語音'],
-    ['clear', '清空佇列'],
-    ['restart', '這一首從頭再播'],
-    ['queue', '看佇列(可跳曲)'],
-    ['np', '現在播什麼(重貼面板)'],
-    ['volume', '音量:`!vol 80`、`!vol +`、`!vol -`'],
-    ['shuffle', '打亂佇列'],
-    ['loop', '循環:`!loop one|all|off`,不給就切換'],
-    ['card', '卡片樣板'],
-    ['help', '這張表'],
-    [
-      'playlist',
-      '個人歌單(與佇列是兩回事):`!pl` 開管理面板(插入 / 搬動 / 抽換 / 多選刪除);文字版 `!pl add 名稱`、`!pl import 名稱 清單網址`、`!pl play 名稱`、`!pl insert|move|replace|remove|rename|delete|clear`',
-    ],
-  ];
-  return {
-    color: COLOR.neutral,
-    title: '音樂指令',
-    description: rows.map(([name, desc]) => `**/${name}** ${aliasesOf(name)}\n${desc}`).join('\n'),
-    footer: { text: '面板上的按鈕做的事和這些指令一樣。' },
-  };
+/** 這個指令直接打字時的所有寫法(`!p`、`!play`)。 */
+export function aliasesOf(name: string): readonly string[] {
+  return Object.entries(ALIASES)
+    .filter(([, target]) => target === name)
+    .map(([alias]) => `${PREFIX}${alias}`);
 }
 
 function queuePayload(session: GuildSession, page: number) {
