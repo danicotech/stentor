@@ -275,18 +275,16 @@ export class GuessGame {
   /**
    * 換一題。回傳被跳過的人物;null = 不能用。
    *
-   * 倒數模式的時間接著算,不然 PASS 等於多買一輪時間;得分也照這一輪總共用掉的時間。
-   * 次數模式沒有倒數,換題後次數重新算。
+   * 新的一題從頭來過:倒數、次數、得分都重新算。多出來的時間由 PASS 的次數限制。
    */
   pass(id: string, seq: number, person: Person, now: number): Outcome | null {
     if (!this.canPass(id, seq)) return null;
     const old = this.turn as Turn;
-    const timed = this.settings.limit.kind === 'time';
     // 等新圖的時候時間可能剛好到了,計時器馬上會公布,不能再換。
-    if (timed && now >= old.dueAt) return null;
+    if (this.settings.limit.kind === 'time' && now >= old.dueAt) return null;
     (this.player(id) as Player).passesLeft -= 1;
     this.#silent = 0;
-    this.#open(person, timed ? old.startedAt : now, old.skips);
+    this.#open(person, now, old.skips);
     return {
       reason: 'passed',
       playerId: id,
